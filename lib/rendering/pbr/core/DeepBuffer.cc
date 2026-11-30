@@ -1183,11 +1183,6 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                     outputSegment->mSigmaT += nextSegment->mSigmaT;
                 }
                 outputSegment->mTBack = nextSegment->mTBack;
-                if (combine) {
-                    for (int chan = 0; chan < deepBuffer.mNumChannels; chan++) {
-                        outputSegment->mChannels[chan] += nextSegment->mChannels[chan];
-                    }
-                }
                 outputSegment->mNext = nextSegment->mNext;
                 free(nextSegment);
                 currCount++;
