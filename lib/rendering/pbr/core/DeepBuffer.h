@@ -5,6 +5,9 @@
 
 #include <moonray/rendering/pbr/core/Aov.h>
 
+#include <cmath>
+#include <cstdint>
+
 #include <scene_rdl2/common/fb_util/PixelBuffer.h>
 #include <scene_rdl2/common/math/Color.h>
 #include <scene_rdl2/common/math/Vec3.h>
@@ -102,7 +105,18 @@ public:
                          const scene_rdl2::math::Color& transmittance,
                          const scene_rdl2::math::Color& rgb, const float *aovs);
 
-    void finishPixel(unsigned threadIdx);
+    // Distance along the camera ray to the origin of the ray segment whose volume
+    // segments and samples are added next.  Presence continuation segments start at the
+    // surface they passed through; primary rays start at 0.
+    void setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin);
+
+    // Starts a camera sample: the volume segments it adds next, across all its presence
+    // continuation segments, form one pixel sample.
+    void beginVolumeSample(pbr::TLState *pbrTls);
+
+    // Folds the volume samples of the pass just rendered for pixel (x, y), which cast
+    // numSamples camera samples, into the pixel's stored volume output segments.
+    void finishPixel(unsigned threadIdx, unsigned x, unsigned y, unsigned numSamples);
 
     // Write the deep buffer to a deep file using OpenDCX
     void write(const std::string& filename,
@@ -189,17 +203,46 @@ private:
         segment->mIDsAndChannels[mDeepIDChannels.size() + i] = value;
     }
 
+    inline void mergeChannel(HardSurfaceSegment *segment, unsigned i, float value, float scale) {
+        float &dest = getChannel(segment, i);
+        switch (mChannelMerge[i]) {
+        case ChannelMerge::SUM:
+            dest += value * scale;
+            break;
+        case ChannelMerge::MIN:
+            if (std::isfinite(value) && value < dest) dest = value;
+            break;
+        case ChannelMerge::MAX:
+            if (std::isfinite(value) && value > dest) dest = value;
+            break;
+        }
+    }
+
+    // A MIN or MAX channel holds the merged value itself, or an infinity when no finite
+    // value reached it, which is written as 0.
+    inline bool isMinMaxChannel(unsigned i) const {
+        return mChannelMerge[i] != ChannelMerge::SUM;
+    }
+    inline float minMaxChannel(const HardSurfaceSegment *segment, unsigned i) const {
+        const float value = getChannel(segment, i);
+        return std::isfinite(value) ? value : 0.f;
+    }
+
     // Traverse a HardSurfaceSegment linked list and check if the specified
     // subpixel (mask bit) is blocked by the hard surface at the distance value
     // t.
+    // Hard surfaces starting at or in front of tOrigin were passed through by the ray
+    // segment that sampled the volume, so they do not block it.
     bool isBlockedByHardSurface(const HardSurfaceSegment *firstSegment,
                                 uint64_t maskBit,
-                                float t) const
+                                float t,
+                                float tOrigin) const
     {
         uint64_t mask = 0;
         const HardSurfaceSegment *current = firstSegment;
         while (current) {
-            if (current->mTBack < t) {
+            if (current->mTBack < t &&
+                (tOrigin <= 0.f || current->mTFront > tOrigin * (1.f + sVolumeOriginTolerance))) {
                 mask |= current->mMask;
                 if (mask & maskBit) {
                     return true;
@@ -267,11 +310,13 @@ private:
     // No channel data is associated with these.  mSigmaT is extinction coefficient
     // of the volume for the segment, which is used to calculate transmittance with
     // Beer's law.
+    // mTOrigin is the origin of the ray segment that sampled it, see setVolumeRayOrigin().
     struct VolumeInputSegment
     {
         VolumeInputSegment *mNext;
         float mTFront;
         float mTBack;
+        float mTOrigin;
         scene_rdl2::math::Color mSigmaT;
     };
 
@@ -333,6 +378,11 @@ private:
     // VolumeOutputSegments per pixel.
     mutable std::vector<VolumeOutputSegment *> mVolumeOutputSegments;
 
+    // Per pixel, the number of camera samples folded into its VolumeOutputSegments.
+    std::vector<unsigned> mVolumeSampleCounts;
+
+    static void freeVolumeOutputSegments(VolumeOutputSegment *segment);
+
     // Similarly to VolumeSample, the size depends on the number of channels
     // and is only known at run time.
     size_t getVolumeOutputSegmentSize() const {
@@ -340,15 +390,12 @@ private:
     }
 
     // One of these per thread.  Keeps track of the data pertaining to the current
-    // pixel being rendered.  Note that this only works with batch render mode and NOT
-    // progressive render mode because batch render mode fully renders a pixel before
-    // moving on to the next one but progressive render mode only partially renders
-    // the pixel and makes multiple passes.
-    // Supporting progressive render mode would require a VolumePixelBuffer for
-    // EACH pixel in the image which would require a prohibitive amount of memory.
-    // With batch render mode we only need one of these per thread as each thread
-    // works on one pixel at a time.  The buffer can then be cleared and re-used
-    // for the next pixel.
+    // pixel being rendered in the current pass.  Each thread works on one pixel at a
+    // time, so the buffer is merged into the pixel's VolumeOutputSegments when the
+    // pixel's pass is finished, then cleared and re-used for the next pixel.  When a
+    // pixel is rendered over several passes (progressive or adaptive sampling), each
+    // pass is averaged into the stored VolumeOutputSegments by sample count, so no
+    // per-pixel input data is kept between passes.
     struct VolumePixelBuffer
     {
         // x, y coords of the current pixel being worked on by the thread.
@@ -366,6 +413,16 @@ private:
         // the pixel.  This is needed to properly handle camera motion blur where the
         // ray.z value varies significantly between the pixel samples.
         float mAccumRayZ;
+
+        // Offset added to the t values of the ray segment being integrated, see
+        // setVolumeRayOrigin().
+        float mTOrigin;
+
+        // The pixel sample the current camera sample adds its volume segments to:
+        // sNoSample until it adds its first, sDroppedSample past mMaxPixelSamples.
+        static constexpr int sNoSample = -1;
+        static constexpr int sDroppedSample = -2;
+        int mOpenSample;
 
         // One linked list of VolumeInputSegments per pixel sample.
         // We keep track of the first and last segments in the list, and the
@@ -387,10 +444,15 @@ private:
         // list of VolumeOutputSegments.  Merging/compression is applied based on the
         // volCompressionRes.  The hard surfaces need to be considered to handle
         // partial occlusion of VolumeOutputSegments by hard surfaces properly.
+        // samplesPerPixel is the number of camera samples of this pass.  The stored
+        // segments, from storedSamples earlier camera samples, are averaged in by
+        // sample count; the caller frees them.
         VolumeOutputSegment* mergeSegments(const DeepBuffer& deepBuffer,
                                            unsigned samplesPerPixel,
                                            unsigned volCompressionRes,
-                                           const HardSurfaceSegment *hardSegments);
+                                           const HardSurfaceSegment *hardSegments,
+                                           const VolumeOutputSegment *storedSegments,
+                                           unsigned storedSamples);
     };
     std::vector<VolumePixelBuffer> mVolumePixelBuffers;  // one per thread
 
@@ -440,6 +502,14 @@ private:
 
     // the number of channels per AOV, typically 1-3
     std::vector<unsigned int> mChannelsPerAOV;
+
+    // Per beauty + aov channel: MIN or MAX filtered AOV channels merge samples by min or max
+    // of their finite values instead of a weighted sum.
+    enum class ChannelMerge : uint8_t { SUM, MIN, MAX };
+    std::vector<ChannelMerge> mChannelMerge;
+    bool mHasMinMaxChannels = false;
+
+    static constexpr float sVolumeOriginTolerance = 1e-5f;
 
     // total number of beauty + aov channels
     unsigned mNumChannels;
