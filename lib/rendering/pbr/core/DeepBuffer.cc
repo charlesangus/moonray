@@ -1562,7 +1562,10 @@ DeepBuffer::writeHardSurfaceSegmentsNoMask(int idx,
             // Compute the fractional coverage for the current surface.
             // Note that the mTotalWeight is really the number of samples that
             // hit this surface.
-            float coverage = (float)hs->mTotalWeight / (float)samplesPerPixel;
+            // resolveRows() comes here for the OpenDCX format too, where addSample() added each sample once
+            // for every subpixel of the 8x8 mask it covers.
+            const unsigned subpixelSpan = (mFormat == DeepFormat::OpenEXR2_0 || mSubpixelRes == 0) ? 1 : 8 / mSubpixelRes;
+            float coverage = (float)hs->mTotalWeight / ((float)samplesPerPixel * float(subpixelSpan * subpixelSpan));
 
             // Compute the alpha value that considers the current surface's coverage
             //  and the total coverage from other surfaces in front of it.
