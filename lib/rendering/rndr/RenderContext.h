@@ -314,6 +314,16 @@ public:
     // The number of samples each pixel of the film took, as DeepBuffer::write() and resolveRows() take it.
     void fillPixelSampleCountBuffer(scene_rdl2::fb_util::PixelBuffer<unsigned>& buf) const;
 
+    // DeepBuffer::resolveRows() on the deep buffer; false when there is none.
+    bool resolveDeepRows(unsigned rowBegin, unsigned rowEnd,
+                         const std::vector<int>& aovs,
+                         const scene_rdl2::fb_util::PixelBuffer<unsigned>& samplesCount,
+                         std::vector<uint32_t>& counts,
+                         std::vector<float>& samples) const;
+
+    // DeepBuffer::resolvedSampleSize() of the deep buffer, or 0 when there is none.
+    unsigned getDeepResolvedSampleSize(const std::vector<int>& aovs) const;
+
     pbr::CryptomatteBuffer* getCryptomatteBuffer();
     const pbr::CryptomatteBuffer* getCryptomatteBuffer() const;
 

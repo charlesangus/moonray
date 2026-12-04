@@ -36,6 +36,7 @@
 #include <moonray/rendering/mcrt_common/ThreadLocalState.h>
 #include <moonray/rendering/pbr/camera/Camera.h>
 #include <moonray/rendering/pbr/core/Aov.h>
+#include <moonray/rendering/pbr/core/DeepBuffer.h>
 #include <moonray/rendering/pbr/core/Statistics.h>
 #include <moonray/rendering/pbr/handlers/ShadeBundleHandler.h>
 #include <moonray/rendering/pbr/integrator/PathIntegrator.h>
@@ -1335,6 +1336,28 @@ void
 RenderContext::fillPixelSampleCountBuffer(scene_rdl2::fb_util::PixelBuffer<unsigned>& buf) const
 {
     mDriver->getFilm().fillPixelSampleCountBuffer(buf);
+}
+
+bool
+RenderContext::resolveDeepRows(unsigned rowBegin, unsigned rowEnd,
+                               const std::vector<int>& aovs,
+                               const scene_rdl2::fb_util::PixelBuffer<unsigned>& samplesCount,
+                               std::vector<uint32_t>& counts,
+                               std::vector<float>& samples) const
+{
+    const pbr::DeepBuffer* deep = getDeepBuffer();
+    if (!deep) {
+        return false;
+    }
+    deep->resolveRows(rowBegin, rowEnd, aovs, samplesCount, counts, samples);
+    return true;
+}
+
+unsigned
+RenderContext::getDeepResolvedSampleSize(const std::vector<int>& aovs) const
+{
+    const pbr::DeepBuffer* deep = getDeepBuffer();
+    return deep ? deep->resolvedSampleSize(aovs) : 0;
 }
 
 pbr::CryptomatteBuffer*
