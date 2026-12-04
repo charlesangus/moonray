@@ -126,6 +126,19 @@ public:
                const scene_rdl2::math::HalfOpenViewport& aperture, const scene_rdl2::math::HalfOpenViewport& region,
                const scene_rdl2::rdl2::Metadata *metadata) const;
 
+    // Resolves film rows [rowBegin, rowEnd) with the normalisation write() applies to a file without subpixel
+    // masks, whatever the format.  For each pixel, row by row with x increasing, appends its sample count to
+    // counts, and its samples nearest first to samples, each as Z front, Z back, A, then the channels of aovs
+    // as write() takes them.  Thread safe for disjoint rows.
+    void resolveRows(unsigned rowBegin, unsigned rowEnd,
+                     const std::vector<int>& aovs,
+                     const scene_rdl2::fb_util::PixelBuffer<unsigned>& samplesCount,
+                     std::vector<uint32_t>& counts,
+                     std::vector<float>& samples) const;
+
+    // The number of floats resolveRows() gives per sample for aovs.
+    unsigned resolvedSampleSize(const std::vector<int>& aovs) const;
+
     size_t getMemoryUsage() const;
 
     DeepFormat getFormat() const { return mFormat; }
@@ -252,6 +265,17 @@ private:
         }
         return false;
     }
+
+    // The channels write() and resolveRows() fill: the deep IDs, then, as ranges of deep channels in
+    // channelsToOutput and as DCX channels in channelIdxs, the channels of aovs named by aovChannelNames.
+    void addOutputChannels(const std::vector<int>& aovs,
+                           const std::vector<std::string>& aovChannelNames,
+                           Imf::PixelType aovType,
+                           OPENDCX_INTERNAL_NAMESPACE::ChannelContext& chanCtx,
+                           OPENDCX_INTERNAL_NAMESPACE::ChannelSet& chanSet,
+                           std::vector<OPENDCX_INTERNAL_NAMESPACE::ChannelIdx>& deepIDChannels,
+                           std::vector<std::pair<unsigned, unsigned> >& channelsToOutput,
+                           std::vector<OPENDCX_INTERNAL_NAMESPACE::ChannelIdx>& channelIdxs) const;
 
     void writeHardSurfaceSegments(int idx,
                                   const OPENDCX_INTERNAL_NAMESPACE::ChannelSet& chanSet,

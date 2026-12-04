@@ -1331,6 +1331,12 @@ RenderContext::getDeepBuffer() const
     return mDriver->getDeepBuffer();
 }
 
+void
+RenderContext::fillPixelSampleCountBuffer(scene_rdl2::fb_util::PixelBuffer<unsigned>& buf) const
+{
+    mDriver->getFilm().fillPixelSampleCountBuffer(buf);
+}
+
 pbr::CryptomatteBuffer*
 RenderContext::getCryptomatteBuffer()
 {

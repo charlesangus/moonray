@@ -163,6 +163,8 @@ public:
                    const scene_rdl2::fb_util::PixelBuffer<unsigned> &samplesCount,
                    const pbr::DeepBuffer *deepBuffer) const;
 
+    bool getDeepOutputs(std::vector<int> &aovs, std::vector<std::string> &channelNames) const;
+
     bool loggingErrorAndInfo(ImageWriteCache *cache) const;
 
     void finishSnapshot(scene_rdl2::fb_util::VariablePixelBuffer *destBuffer, unsigned int indx,
@@ -215,6 +217,16 @@ private:
     std::string generateCheckpointMultiVersionFilename(const File &f,
                                                        unsigned checkpointTileSampleTotals) const;
     std::vector<std::string> writeCheckpointResumeMetadata(const unsigned checkpointTileSampleTotals) const;
+
+    enum class DeepFileKind { NON_DEEP, MIXED, DEEP };
+    // The kind of file f is.  For a deep file, appends its outputs to outputAOVs and outputAOVChannelNames as
+    // DeepBuffer::write() takes them and sets rdlMetadata when an output has some.  Moves deepAOV past f's
+    // outputs, the deep buffer's AOV index of the next file's first output.
+    DeepFileKind collectDeepOutputs(const File &f,
+                                    int &deepAOV,
+                                    std::vector<int> &outputAOVs,
+                                    std::vector<std::string> &outputAOVChannelNames,
+                                    const scene_rdl2::rdl2::Metadata **rdlMetadata) const;
                               
     static int stateVariableToSchema(scene_rdl2::rdl2::RenderOutput::StateVariable sv);
     static int primitiveAttributeToSchema(const std::string &primAttr,

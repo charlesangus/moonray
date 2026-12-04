@@ -2169,6 +2169,12 @@ RenderOutputDriver::requiresDeepBuffer() const
 }
 
 bool
+RenderOutputDriver::getDeepOutputs(std::vector<int> &aovs, std::vector<std::string> &channelNames) const
+{
+    return mImpl->getDeepOutputs(aovs, channelNames);
+}
+
+bool
 RenderOutputDriver::requiresDeepBuffer(unsigned int indx) const
 {
     return mImpl->requiresDeepBuffer(indx);

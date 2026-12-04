@@ -311,6 +311,9 @@ public:
     // Don't need to snapshot here, yet.
     const pbr::DeepBuffer* getDeepBuffer() const;
 
+    // The number of samples each pixel of the film took, as DeepBuffer::write() and resolveRows() take it.
+    void fillPixelSampleCountBuffer(scene_rdl2::fb_util::PixelBuffer<unsigned>& buf) const;
+
     pbr::CryptomatteBuffer* getCryptomatteBuffer();
     const pbr::CryptomatteBuffer* getCryptomatteBuffer() const;
 

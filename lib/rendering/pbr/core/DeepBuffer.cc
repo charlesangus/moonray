@@ -16,6 +16,8 @@
 #include <OpenEXR/ImfStringAttribute.h>
 #include <OpenEXR/ImfVecAttribute.h>
 
+#include <tbb/parallel_for.h>
+
 #include <fstream>
 
 
@@ -1616,6 +1618,61 @@ DeepBuffer::writeHardSurfaceSegmentsNoMask(int idx,
 }
 
 void
+DeepBuffer::addOutputChannels(const std::vector<int>& aovs,
+                              const std::vector<std::string>& aovChannelNames,
+                              Imf::PixelType aovType,
+                              OPENDCX_INTERNAL_NAMESPACE::ChannelContext& chanCtx,
+                              OPENDCX_INTERNAL_NAMESPACE::ChannelSet& chanSet,
+                              std::vector<OPENDCX_INTERNAL_NAMESPACE::ChannelIdx>& deepIDChannels,
+                              std::vector<std::pair<unsigned, unsigned> >& channelsToOutput,
+                              std::vector<OPENDCX_INTERNAL_NAMESPACE::ChannelIdx>& channelIdxs) const
+{
+    // Add in all of the deep ID channels
+    for (size_t i = 0; i < mDeepIDChannels.size(); i++) {
+        chanCtx.addChannelAlias (mDeepIDChannels[i],  // channel name
+                                 "deep",              // layer name
+                                 OPENDCX_INTERNAL_NAMESPACE::Chan_Invalid,   // channel index, assign next available
+                                 0,                   // position
+                                 "",                  // io_name,
+                                 Imf::FLOAT,          // io_type
+                                 0);                  // part
+        deepIDChannels.push_back(chanCtx.getChannel(std::string("deep.") + mDeepIDChannels[i]));
+        chanSet.insert(deepIDChannels[i]);
+    }
+
+    // We have multiple ranges of deep channels to output depending on whether the
+    // beauty and which AOVs are selected for output.  Note that these are the
+    // channels in the deep data, not the AOV channel ids.
+    {
+        int channelNameIdx = 0;
+        for (size_t a = 0; a < aovs.size(); a++) {
+            // If we're outputting AOVs, figure out first and last deep channels to output for each aov.
+            unsigned firstChannel = 3;  // 0-2 are the beauty channels
+            for (size_t i = 0; i < aovs[a]; i++) {
+                firstChannel += mChannelsPerAOV[i];
+            }
+            unsigned lastChannel = firstChannel + mChannelsPerAOV[aovs[a]] - 1;
+            channelsToOutput.push_back(std::pair<unsigned, unsigned>(firstChannel, lastChannel));
+
+            for (int cn = 0; cn < mChannelsPerAOV[aovs[a]]; cn++) {
+                // Need to split the aov channel names e.g. aovName.red
+                size_t dotPos = aovChannelNames[channelNameIdx].find(".");
+                std::string channel = aovChannelNames[channelNameIdx].substr(dotPos + 1);
+                std::string layer = aovChannelNames[channelNameIdx].substr(0, dotPos);
+                chanCtx.addChannelAlias(channel, layer,
+                                        OPENDCX_INTERNAL_NAMESPACE::Chan_Invalid, 0, "", aovType, 0);
+                channelIdxs.push_back(chanCtx.getChannel(aovChannelNames[channelNameIdx]));
+                channelNameIdx++;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < channelIdxs.size(); i++) {
+        chanSet.insert(channelIdxs[i]);
+    }
+}
+
+void
 DeepBuffer::write(const std::string& filename,
                   const std::vector<int>& aovs,
                   const std::vector<std::string>& aovChannelNames,
@@ -1638,54 +1695,11 @@ DeepBuffer::write(const std::string& filename,
     chanSet.insert(OPENDCX_INTERNAL_NAMESPACE::Chan_A);
 
     OPENDCX_INTERNAL_NAMESPACE::ChannelContext chanCtx;
-
-    // Add in all of the deep ID channels
     std::vector<OPENDCX_INTERNAL_NAMESPACE::ChannelIdx> deepIDChannels;
-    for (size_t i = 0; i < mDeepIDChannels.size(); i++) {
-        chanCtx.addChannelAlias (mDeepIDChannels[i],  // channel name
-                                 "deep",              // layer name
-                                 OPENDCX_INTERNAL_NAMESPACE::Chan_Invalid,   // channel index, assign next available
-                                 0,                   // position
-                                 "",                  // io_name,
-                                 Imf::FLOAT,          // io_type
-                                 0);                  // part
-        deepIDChannels.push_back(chanCtx.getChannel(std::string("deep.") + mDeepIDChannels[i]));
-        chanSet.insert(deepIDChannels[i]);
-    }
-
-    // We have multiple ranges of deep channels to output depending on whether the
-    // beauty and which AOVs are selected for output.  Note that these are the
-    // channels in the deep data, not the AOV channel ids.
     std::vector<std::pair<unsigned, unsigned> > channelsToOutput;
     std::vector<OPENDCX_INTERNAL_NAMESPACE::ChannelIdx> channelIdxs;
-
-    {
-        int channelNameIdx = 0;
-        for (size_t a = 0; a < aovs.size(); a++) {
-            // If we're outputting AOVs, figure out first and last deep channels to output for each aov.
-            unsigned firstChannel = 3;  // 0-2 are the beauty channels
-            for (size_t i = 0; i < aovs[a]; i++) {
-                firstChannel += mChannelsPerAOV[i];
-            }
-            unsigned lastChannel = firstChannel + mChannelsPerAOV[aovs[a]] - 1;
-            channelsToOutput.push_back(std::pair<unsigned, unsigned>(firstChannel, lastChannel));
-
-            for (int cn = 0; cn < mChannelsPerAOV[aovs[a]]; cn++) {
-                // Need to split the aov channel names e.g. aovName.red
-                size_t dotPos = aovChannelNames[channelNameIdx].find(".");
-                std::string channel = aovChannelNames[channelNameIdx].substr(dotPos + 1);
-                std::string layer = aovChannelNames[channelNameIdx].substr(0, dotPos);
-                chanCtx.addChannelAlias(channel, layer,
-                                        OPENDCX_INTERNAL_NAMESPACE::Chan_Invalid, 0, "", Imf::HALF, 0);
-                channelIdxs.push_back(chanCtx.getChannel(aovChannelNames[channelNameIdx]));
-                channelNameIdx++;
-            }
-        }
-    }
-
-    for (size_t i = 0; i < channelIdxs.size(); i++) {
-        chanSet.insert(channelIdxs[i]);
-    }
+    addOutputChannels(aovs, aovChannelNames, Imf::HALF,
+                      chanCtx, chanSet, deepIDChannels, channelsToOutput, channelIdxs);
 
     IMATH_NAMESPACE::Box2i displayWindow(IMATH_NAMESPACE::V2i(aperture.min().x, aperture.min().y),
                                          IMATH_NAMESPACE::V2i(aperture.max().x - 1, aperture.max().y - 1));
@@ -1757,6 +1771,91 @@ DeepBuffer::write(const std::string& filename,
     }
 
     delete outputTile;
+}
+
+unsigned
+DeepBuffer::resolvedSampleSize(const std::vector<int>& aovs) const
+{
+    unsigned size = 3;
+    for (int aov : aovs) {
+        size += mChannelsPerAOV[aov];
+    }
+    return size;
+}
+
+void
+DeepBuffer::resolveRows(unsigned rowBegin, unsigned rowEnd,
+                        const std::vector<int>& aovs,
+                        const scene_rdl2::fb_util::PixelBuffer<unsigned>& samplesCount,
+                        std::vector<uint32_t>& counts,
+                        std::vector<float>& samples) const
+{
+    OPENDCX_INTERNAL_NAMESPACE::ChannelSet chanSet;
+    chanSet.insert(OPENDCX_INTERNAL_NAMESPACE::Chan_ZFront);
+    chanSet.insert(OPENDCX_INTERNAL_NAMESPACE::Chan_ZBack);
+    chanSet.insert(OPENDCX_INTERNAL_NAMESPACE::Chan_A);
+
+    // The names only key the DCX channels, so they are made unique rather than taken from the outputs, whose
+    // names could alias DCX's predefined channels.
+    std::vector<std::string> names;
+    for (unsigned c = 3; c < resolvedSampleSize(aovs); ++c) {
+        names.push_back("resolve.c" + std::to_string(c));
+    }
+
+    OPENDCX_INTERNAL_NAMESPACE::ChannelContext chanCtx;
+    std::vector<OPENDCX_INTERNAL_NAMESPACE::ChannelIdx> deepIDChannels;
+    std::vector<std::pair<unsigned, unsigned> > channelsToOutput;
+    std::vector<OPENDCX_INTERNAL_NAMESPACE::ChannelIdx> channelIdxs;
+    addOutputChannels(aovs, names, Imf::FLOAT,
+                      chanCtx, chanSet, deepIDChannels, channelsToOutput, channelIdxs);
+
+    const unsigned rows = rowEnd - rowBegin;
+    std::vector<std::vector<uint32_t> > rowCounts(rows);
+    std::vector<std::vector<float> > rowSamples(rows);
+
+    tbb::parallel_for(0u, rows, [&](unsigned r) {
+        const int filmY = int(rowBegin + r);
+        std::vector<uint32_t>& outCounts = rowCounts[r];
+        std::vector<float>& outSamples = rowSamples[r];
+        outCounts.assign(mWidth, 0);
+
+        for (int filmX = 0; filmX < int(mWidth); ++filmX) {
+            const int idx = filmY * int(mWidth) + filmX;
+            if (!mHardSurfaceSegments[0][idx] && !mVolumeOutputSegments[idx]) {
+                continue;
+            }
+
+            OPENDCX_INTERNAL_NAMESPACE::DeepPixel dcxpixel(chanSet);
+            writeVolumeSegments(mVolumeOutputSegments[idx], chanSet, channelsToOutput,
+                                deepIDChannels, channelIdxs, dcxpixel);
+            writeHardSurfaceSegmentsNoMask(idx, filmX, filmY, samplesCount, chanSet, channelsToOutput,
+                                           deepIDChannels, channelIdxs, dcxpixel);
+            dcxpixel.sort();
+
+            outCounts[filmX] = uint32_t(dcxpixel.size());
+            for (size_t seg = 0; seg < dcxpixel.size(); ++seg) {
+                const OPENDCX_INTERNAL_NAMESPACE::DeepSegment& ds = dcxpixel[seg];
+                const OPENDCX_INTERNAL_NAMESPACE::Pixelf& dp = dcxpixel.getSegmentPixel(seg);
+                outSamples.push_back(ds.Zf);
+                outSamples.push_back(ds.Zb);
+                outSamples.push_back(dp[OPENDCX_INTERNAL_NAMESPACE::Chan_A]);
+                for (OPENDCX_INTERNAL_NAMESPACE::ChannelIdx c : channelIdxs) {
+                    outSamples.push_back(dp[c]);
+                }
+            }
+        }
+    });
+
+    size_t total = samples.size();
+    for (const auto& r : rowSamples) {
+        total += r.size();
+    }
+    counts.reserve(counts.size() + size_t(rows) * mWidth);
+    samples.reserve(total);
+    for (unsigned r = 0; r < rows; ++r) {
+        counts.insert(counts.end(), rowCounts[r].begin(), rowCounts[r].end());
+        samples.insert(samples.end(), rowSamples[r].begin(), rowSamples[r].end());
+    }
 }
 
 size_t

@@ -112,6 +112,10 @@ public:
     /// Does this render output require the DeepBuffer?
     bool requiresDeepBuffer(unsigned int indx) const;
 
+    /// The outputs of the first deep output file as DeepBuffer::write() and DeepBuffer::resolveRows() take
+    /// them: their AOV indices, and their channel names in order.  False when no file is deep.
+    bool getDeepOutputs(std::vector<int> &aovs, std::vector<std::string> &channelNames) const;
+
     /// Does this driver require cryptomatte results?
     bool requiresCryptomatteBuffer() const;
 

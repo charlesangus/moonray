@@ -228,6 +228,85 @@ RenderOutputDriver::Impl::write(const bool checkpointOutput,
     }
 }
 
+RenderOutputDriver::Impl::DeepFileKind
+RenderOutputDriver::Impl::collectDeepOutputs(const File &f,
+                                             int &deepAOV,
+                                             std::vector<int> &outputAOVs,
+                                             std::vector<std::string> &outputAOVChannelNames,
+                                             const scene_rdl2::rdl2::Metadata **rdlMetadata) const
+{
+    // Make sure all of this file's outputs are "deep"
+    // You cannot mix "deep" and non-deep outputs in the same file!  Deep
+    // images are output using OpenDCX and non-deep images may be output with
+    // a different library, e.g. OIIO.
+    bool hasDeep = false;
+    bool hasNonDeep = false;
+    for (const auto &i: f.mImages) {
+        for (const auto &e: i.mEntries) {
+            const scene_rdl2::rdl2::RenderOutput *ro = e.mRenderOutput;
+            if (ro->getOutputType() == std::string("deep")) {
+                hasDeep = true;
+            } else {
+                hasNonDeep = true;
+            }
+        }
+    }
+    if (!hasDeep && hasNonDeep) {
+        // non-deep images are output elsewhere
+        // need to skip over non-deep outputs but increment aov index
+        for (const auto &i: f.mImages) {
+            for (const auto &e: i.mEntries) {
+                if (e.mAovSchemaId != pbr::AOV_SCHEMA_ID_UNKNOWN) {
+                    deepAOV++;
+                }
+            }
+        }
+        return DeepFileKind::NON_DEEP;
+    }
+    if (hasDeep && hasNonDeep) {
+        return DeepFileKind::MIXED;
+    }
+
+    // Figure out what we're outputting in this deep file.
+    //  It can be any combination of aovs, collect these up from the
+    //  images + entries.
+    for (const auto &i: f.mImages) {
+        for (const auto &e: i.mEntries) {
+            const scene_rdl2::rdl2::RenderOutput *ro = e.mRenderOutput;
+            const scene_rdl2::rdl2::SceneObject *metadata = ro->getExrHeaderAttributes();
+            if (metadata) {
+                // use first valid metadata we find, same as flat case above
+                *rdlMetadata = metadata->asA<scene_rdl2::rdl2::Metadata>();
+            }
+
+            outputAOVs.push_back(deepAOV);
+            for (size_t cn = 0; cn < e.mChannelNames.size(); cn++) {
+                // need the channel names so they are named correctly in the deep file
+                outputAOVChannelNames.push_back(e.mChannelNames[cn]);
+            }
+            deepAOV++;
+        }
+    }
+    return DeepFileKind::DEEP;
+}
+
+bool
+RenderOutputDriver::Impl::getDeepOutputs(std::vector<int> &aovs, std::vector<std::string> &channelNames) const
+{
+    int deepAOV = 0;
+    for (const auto &f: mFiles) {
+        std::vector<int> fileAOVs;
+        std::vector<std::string> fileChannelNames;
+        const scene_rdl2::rdl2::Metadata *rdlMetadata = nullptr;
+        if (collectDeepOutputs(f, deepAOV, fileAOVs, fileChannelNames, &rdlMetadata) == DeepFileKind::DEEP) {
+            aovs = std::move(fileAOVs);
+            channelNames = std::move(fileChannelNames);
+            return true;
+        }
+    }
+    return false;
+}
+
 void
 RenderOutputDriver::Impl::deepWrite(const bool checkpointOutput,
                                     const bool checkpointOutputMultiVersion,
@@ -251,70 +330,22 @@ RenderOutputDriver::Impl::deepWrite(const bool checkpointOutput,
                                  f.mCheckpointName) :
                                 f.mName);
 
-        // Make sure all of this file's outputs are "deep"
-        // You cannot mix "deep" and non-deep outputs in the same file!  Deep
-        // images are output using OpenDCX and non-deep images may be output with
-        // a different library, e.g. OIIO.
-        bool hasDeep = false;
-        bool hasNonDeep = false;
-        int numOutputs = 0;
-        for (const auto &i: f.mImages) {
-            for (const auto &e: i.mEntries) {
-                const scene_rdl2::rdl2::RenderOutput *ro = e.mRenderOutput;
-                if (ro->getOutputType() == std::string("deep")) {
-                    hasDeep = true;
-                } else {
-                    hasNonDeep = true;
-                }
-                numOutputs++;
-            }
-        }
-        if (!hasDeep && hasNonDeep) {
-            // non-deep images are output elsewhere
-            // need to skip over non-deep outputs but increment aov index
-            for (const auto &i: f.mImages) {
-                for (const auto &e: i.mEntries) {
-                    if (e.mAovSchemaId != pbr::AOV_SCHEMA_ID_UNKNOWN) {
-                        deepAOV++;
-                    }
-                }
-            }
+        std::vector<int> outputAOVs;
+        std::vector<std::string> outputAOVChannelNames;
+        const scene_rdl2::rdl2::Metadata *rdlMetadata = nullptr;
+        const DeepFileKind kind = collectDeepOutputs(f, deepAOV, outputAOVs, outputAOVChannelNames, &rdlMetadata);
+        if (kind == DeepFileKind::NON_DEEP) {
             continue;
         }
-        if (hasDeep && hasNonDeep) {
+        if (kind == DeepFileKind::MIXED) {
             errors.push_back
                 (scene_rdl2::util::buildString("ERROR: output file '", filename, "' has a mixture of deep and non-deep images."));
             continue; // next!
         }
 
-        // Figure out what we're outputting in this deep file.
-        //  It can be any combination of aovs, collect these up from the
-        //  images + entries.
-        std::vector<int> outputAOVs;
-        std::vector<std::string> outputAOVChannelNames;
-        const scene_rdl2::rdl2::Metadata *rdlMetadata = nullptr;
-
         const scene_rdl2::rdl2::SceneVariables& vars = f.mImages[0].mEntries[0].mRenderOutput->getSceneClass().getSceneContext()->getSceneVariables();
         const scene_rdl2::math::HalfOpenViewport aperture = vars.getRezedApertureWindow();
         const scene_rdl2::math::HalfOpenViewport region = vars.getRezedRegionWindow();
-
-        for (const auto &i: f.mImages) {
-            for (const auto &e: i.mEntries) {
-                const scene_rdl2::rdl2::RenderOutput *ro = e.mRenderOutput;
-                const scene_rdl2::rdl2::SceneObject *metadata = ro->getExrHeaderAttributes();
-                if (metadata) {
-                    // use first valid metadata we find, same as flat case above
-                    rdlMetadata = metadata->asA<scene_rdl2::rdl2::Metadata>();
-                }
-
-                outputAOVs.push_back(deepAOV);
-                for (size_t cn = 0; cn < e.mChannelNames.size(); cn++) {
-                    // need the channel names so they are named correctly in the deep file
-                    outputAOVChannelNames.push_back(e.mChannelNames[cn]);
-                }
-                deepAOV++;
-            }
-        }
 
         if (!filename.empty()) {
             deepBuffer->write(filename, outputAOVs, outputAOVChannelNames, samplesCount, aperture, region, rdlMetadata);
