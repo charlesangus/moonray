@@ -11,6 +11,7 @@
 #include "Types.h"
 
 #include <scene_rdl2/common/fb_util/FbTypes.h>
+#include <scene_rdl2/common/fb_util/PixelBuffer.h>
 #include <scene_rdl2/common/grid_util/Arg.h>
 #include <scene_rdl2/common/grid_util/Parser.h>
 #include <scene_rdl2/common/grid_util/RenderPrepStats.h>
