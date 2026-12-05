@@ -107,8 +107,11 @@ public:
 
     // Distance along the camera ray to the origin of the ray segment whose volume
     // segments and samples are added next.  Presence continuation segments start at the
-    // surface they passed through; primary rays start at 0.
-    void setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin);
+    // surface they passed through; primary rays start at 0.  frontTransmittance is the
+    // volume transmittance from the camera to tOrigin: a segment's samples carry
+    // transmittance from its own origin, but the merge measures it from the camera.
+    void setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin,
+                            const scene_rdl2::math::Color& frontTransmittance);
 
     // Starts a camera sample: the volume segments it adds next, across all its presence
     // continuation segments, form one pixel sample.
@@ -444,9 +447,10 @@ private:
         // ray.z value varies significantly between the pixel samples.
         float mAccumRayZ;
 
-        // Offset added to the t values of the ray segment being integrated, see
-        // setVolumeRayOrigin().
+        // Offset added to the t values of the ray segment being integrated, and the
+        // volume transmittance in front of it, see setVolumeRayOrigin().
         float mTOrigin;
+        scene_rdl2::math::Color mFrontTransmittance;
 
         // The pixel sample the current camera sample adds its volume segments to:
         // sNoSample until it adds its first, sDroppedSample past mMaxPixelSamples.

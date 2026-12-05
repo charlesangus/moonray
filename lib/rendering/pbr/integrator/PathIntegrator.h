@@ -152,6 +152,9 @@ public:
         // A volume was hit by this ray segment, a segment in front of it in the presence chain,
         // or a segment behind it once the presence continuation has returned.
         bool mChainHitVolume;
+        // Volume transmittance from the camera to the origin of this ray segment, through
+        // the segments in front of it in the presence chain.
+        scene_rdl2::math::Color mVolumeFrontTransmittance;
 
         // The AOVs of every surface behind this one in the presence chain, merged per channel:
         // the summed contribution for accumulated AOVs, the front-most write for state variables

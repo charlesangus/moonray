@@ -617,7 +617,8 @@ PathIntegrator::computeRadianceRecurse0(pbr::TLState *pbrTls, mcrt_common::RayDi
     bool ignoreVolumes = (deepParams && deepParams->mIgnoreVolumes);
     if (!ignoreVolumes) {
         if (deepParams) {
-            deepParams->mDeepBuffer->setVolumeRayOrigin(pbrTls, pv.pathDistance);
+            deepParams->mDeepBuffer->setVolumeRayOrigin(pbrTls, pv.pathDistance,
+                                                      deepParams->mVolumeFrontTransmittance);
         }
         hitVolume = computeRadianceVolume(pbrTls, ray, sp, pv, lobeType,
             radiance, sequenceID, vt, aovs, deepParams, nullptr, &volumeSurfaceT);
@@ -1572,6 +1573,7 @@ PathIntegrator::computeRadiance(pbr::TLState *pbrTls, int pixelX, int pixelY,
         deepParams.mHitVolume = false;
         deepParams.mIgnoreVolumes = false;
         deepParams.mChainHitVolume = false;
+        deepParams.mVolumeFrontTransmittance = scene_rdl2::math::Color(1.f);
         deepParams.mVolumeAovs = deepVolumeAovs;
         deepParams.mSurfaceWeight = 0.f;
         deepParams.mPresenceAovs = nullptr;
@@ -1830,6 +1832,8 @@ PathIntegrator::computeRadiancePresence(pbr::TLState *pbrTls, mcrt_common::RayDi
             presenceDeepParams.mHitVolume = false;
             presenceDeepParams.mSurfaceWeight = 0.f;
             presenceDeepParams.mPresenceAovs = nullptr;
+            presenceDeepParams.mVolumeFrontTransmittance =
+                deepParams->mVolumeFrontTransmittance * vt.transmittance();
             if (splitAovs) {
                 layerAovs = arena->allocArray<float>(aovSchema.numChannels());
                 layerBehindAovs = arena->allocArray<float>(aovSchema.numChannels());

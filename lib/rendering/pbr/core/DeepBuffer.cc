@@ -418,9 +418,12 @@ DeepBuffer::finishPixel(unsigned threadIdx, unsigned x, unsigned y, unsigned num
 }
 
 void
-DeepBuffer::setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin)
+DeepBuffer::setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin,
+                               const scene_rdl2::math::Color& frontTransmittance)
 {
-    mVolumePixelBuffers[pbrTls->mThreadIdx].mTOrigin = tOrigin;
+    VolumePixelBuffer &vpb = mVolumePixelBuffers[pbrTls->mThreadIdx];
+    vpb.mTOrigin = tOrigin;
+    vpb.mFrontTransmittance = frontTransmittance;
 }
 
 void
@@ -430,6 +433,7 @@ DeepBuffer::beginVolumeSample(pbr::TLState *pbrTls)
     vpb.assignPendingSamples(VolumePixelBuffer::sDroppedSample);
     vpb.mOpenSample = VolumePixelBuffer::sNoSample;
     vpb.mTOrigin = 0.f;
+    vpb.mFrontTransmittance = scene_rdl2::math::Color(1.f);
 }
 
 void
@@ -503,7 +507,7 @@ DeepBuffer::addVolumeSample(pbr::TLState *pbrTls,
     sample->mNext = vpb.mSampleList;  // put at the start of the list
     vpb.mSampleList = sample;
     sample->mT = vpb.mTOrigin + t;
-    sample->mTransmittance = transmittance;
+    sample->mTransmittance = vpb.mFrontTransmittance * transmittance;
     sample->mTOrigin = vpb.mTOrigin;
     sample->mPixelSample = vpb.mOpenSample;
     sample->mChannels[0] = rgb[0];
@@ -682,6 +686,7 @@ void DeepBuffer::VolumePixelBuffer::clear()
     mCurrentY = 0xffffffff;
     mAccumRayZ = 0.f;
     mTOrigin = 0.f;
+    mFrontTransmittance = scene_rdl2::math::Color(1.f);
     mOpenSample = sNoSample;
 
     // Clear all the VolumeInputSegments.  These are stored in an arena and
