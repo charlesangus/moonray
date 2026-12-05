@@ -356,11 +356,17 @@ private:
     // camera to the location mT.  The sample may have an arbitrary number of RGB
     // and aov channels, hence the zero-length array which is a placeholder for
     // the channel data.
+    // mTOrigin and mPixelSample let mergeSegments() leave out a sample whose pixel sample
+    // its sigmaT merge counts as blocked, so radiance is averaged over the same samples
+    // as transmittance.  mPixelSample is sNoSample until the camera sample opens its pixel
+    // sample, and sDroppedSample when it has none.
     struct VolumeSample
     {
         VolumeSample *mNext;
         float mT;
         scene_rdl2::math::Color mTransmittance;
+        float mTOrigin;
+        int mPixelSample;
         float mChannels[0];
     };
 
@@ -461,6 +467,10 @@ private:
         // We don't care about the order of these and don't need to keep track of first
         //  + last pointers like the VolumeInputSegments.
         VolumeSample *mSampleList;
+
+        // Emission samples arrive before the camera sample's first volume segments open
+        // its pixel sample; this gives them the pixel sample once it is known.
+        void assignPendingSamples(int pixelSample);
 
         void clear();
 

@@ -427,6 +427,7 @@ void
 DeepBuffer::beginVolumeSample(pbr::TLState *pbrTls)
 {
     VolumePixelBuffer &vpb = mVolumePixelBuffers[pbrTls->mThreadIdx];
+    vpb.assignPendingSamples(VolumePixelBuffer::sDroppedSample);
     vpb.mOpenSample = VolumePixelBuffer::sNoSample;
     vpb.mTOrigin = 0.f;
 }
@@ -451,6 +452,7 @@ DeepBuffer::addVolumeSegments(pbr::TLState *pbrTls,
             // just throw away the extras as they add little anyway assuming mMaxVolumePixelSamples
             //  is high
             vpb.mOpenSample = VolumePixelBuffer::sDroppedSample;
+            vpb.assignPendingSamples(VolumePixelBuffer::sDroppedSample);
             return;
         }
 
@@ -462,6 +464,7 @@ DeepBuffer::addVolumeSegments(pbr::TLState *pbrTls,
         vpb.mAccumRayZ += rayZ;  // taking the avg of this when converting T to Z
         vpb.mOpenSample = vpb.mNumPixelSamples++;
         vpb.mMaskBits[vpb.mOpenSample] = maskBit;
+        vpb.assignPendingSamples(vpb.mOpenSample);
     }
 
     // copy in the segment data
@@ -501,6 +504,8 @@ DeepBuffer::addVolumeSample(pbr::TLState *pbrTls,
     vpb.mSampleList = sample;
     sample->mT = vpb.mTOrigin + t;
     sample->mTransmittance = transmittance;
+    sample->mTOrigin = vpb.mTOrigin;
+    sample->mPixelSample = vpb.mOpenSample;
     sample->mChannels[0] = rgb[0];
     sample->mChannels[1] = rgb[1];
     sample->mChannels[2] = rgb[2];
@@ -659,6 +664,15 @@ DeepBuffer::fillHeaderMetadata(const scene_rdl2::rdl2::Metadata *metadata, Imf::
             scene_rdl2::logging::Logger::error("Metadata(\"" + metadata->getName() + "\") : \"" + attrNames[i] +
                     "\": " + e.what());
         }
+    }
+}
+
+void DeepBuffer::VolumePixelBuffer::assignPendingSamples(int pixelSample)
+{
+    // Samples are prepended, so the unassigned ones are at the head of the list.
+    for (VolumeSample *sample = mSampleList; sample && sample->mPixelSample == sNoSample;
+         sample = sample->mNext) {
+        sample->mPixelSample = pixelSample;
     }
 }
 
@@ -1308,9 +1322,21 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 // Correction ratio of original transmittance and new transmittance
                 float ratio = luminance(sample->mTransmittance) / luminance(totalTransmittance);
 
-                for (int chan = 0; chan < deepBuffer.mNumChannels; chan++) {
-                    // Apply correction and sum this into the current output segment.
-                    outputSegment->mChannels[chan] += sample->mChannels[chan] * ratio;
+                // mNumUnblockedSamples leaves out the pixel samples blocked at the segment
+                // front, so their radiance is left out too.  The subpixel mask bits can be
+                // shared by samples that missed a surface and samples that hit it, which
+                // blocks the former although they sampled the volume.
+                const int ps = sample->mPixelSample;
+                const bool isBlocked = ps >= 0 && static_cast<unsigned>(ps) < mNumPixelSamples &&
+                    deepBuffer.isBlockedByHardSurface(hardSegments,
+                                                      mMaskBits[ps],
+                                                      outputSegment->mTFront,
+                                                      sample->mTOrigin);
+                if (!isBlocked) {
+                    for (int chan = 0; chan < deepBuffer.mNumChannels; chan++) {
+                        // Apply correction and sum this into the current output segment.
+                        outputSegment->mChannels[chan] += sample->mChannels[chan] * ratio;
+                    }
                 }
 
                 // Remove the sample from the list as it can only overlap one output
