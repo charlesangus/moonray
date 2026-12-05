@@ -1081,16 +1081,29 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                     destOpticalDepth = opticalDepth;
                 }
 
-                // Stored radiance, as composited, spread over the bins by overlap.
+                // Stored radiance, as composited, spread over the bins by each part's share of
+                // the segment's alpha: a homogeneous segment emits in proportion to its alpha,
+                // so a length share misplaces it whenever a bin boundary cuts the segment.
+                // Near-transparent segments fall back to the length share.
                 for (size_t k = storedIdx; k < stored.size() && stored[k].mSegment->mTFront < binBack; k++) {
                     const VolumeOutputSegment *seg = stored[k].mSegment;
                     const float length = seg->mTBack - seg->mTFront;
-                    const float overlap = std::min(seg->mTBack, binBack) - std::max(seg->mTFront, binFront);
+                    const float partFront = std::max(seg->mTFront, binFront);
+                    const float partBack = std::min(seg->mTBack, binBack);
+                    const float overlap = partBack - partFront;
                     if (length <= 0.f || overlap <= 0.f) {
                         continue;
                     }
+                    float share = overlap / length;
+                    const float segmentAlpha = 1.f - luminance(exp(-seg->mSigmaT * length));
+                    if (segmentAlpha > 1e-4f) {
+                        const float partAlpha =
+                            luminance(exp(-seg->mSigmaT * (partFront - seg->mTFront))) -
+                            luminance(exp(-seg->mSigmaT * (partBack - seg->mTFront)));
+                        share = std::min(std::max(partAlpha / segmentAlpha, 0.f), 1.f);
+                    }
                     const float weight = luminance(stored[k].mTransmittanceFront) *
-                                         seg->mNumUnblockedSamples * (overlap / length);
+                                         seg->mNumUnblockedSamples * share;
                     for (int chan = 0; chan < deepBuffer.mNumChannels; chan++) {
                         outputSegment->mChannels[chan] += seg->mChannels[chan] * weight;
                     }
