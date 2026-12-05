@@ -107,10 +107,11 @@ public:
 
     // Distance along the camera ray to the origin of the ray segment whose volume
     // segments and samples are added next.  Presence continuation segments start at the
-    // surface they passed through; primary rays start at 0.  frontTransmittance is the
+    // surface they passed through; primary rays start at 0.  rayZ is that ray segment's
+    // ray.dir.z, which converts its distances to depth.  frontTransmittance is the
     // volume transmittance from the camera to tOrigin: a segment's samples carry
     // transmittance from its own origin, but the merge measures it from the camera.
-    void setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin,
+    void setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin, float rayZ,
                             const scene_rdl2::math::Color& frontTransmittance);
 
     // Starts a camera sample: the volume segments it adds next, across all its presence
@@ -245,19 +246,21 @@ private:
     }
 
     // Traverse a HardSurfaceSegment linked list and check if the specified
-    // subpixel (mask bit) is blocked by the hard surface at the distance value
-    // t.
+    // subpixel (mask bit) is blocked by the hard surface at depth z.
     // Hard surfaces starting at or in front of tOrigin were passed through by the ray
-    // segment that sampled the volume, so they do not block it.
+    // segment that sampled the volume, so they do not block it.  That test stays in ray
+    // distance: the surface's front is the nearest distance of the rays that hit it, so it
+    // never lies past the origin of a ray that passed through it, which a depth converted
+    // with another ray's direction would not guarantee.
     bool isBlockedByHardSurface(const HardSurfaceSegment *firstSegment,
                                 uint64_t maskBit,
-                                float t,
+                                float z,
                                 float tOrigin) const
     {
         uint64_t mask = 0;
         const HardSurfaceSegment *current = firstSegment;
         while (current) {
-            if (current->mTBack < t &&
+            if (-current->mTBack * current->mRayZ < z &&
                 (tOrigin <= 0.f || current->mTFront > tOrigin * (1.f + sVolumeOriginTolerance))) {
                 mask |= current->mMask;
                 if (mask & maskBit) {
@@ -337,15 +340,23 @@ private:
     // No channel data is associated with these.  mSigmaT is extinction coefficient
     // of the volume for the segment, which is used to calculate transmittance with
     // Beer's law.
-    // mTOrigin is the origin of the ray segment that sampled it, see setVolumeRayOrigin().
+    // Volume segments are kept in deep Z: mZFront and mZBack are the segment's ray
+    // distances converted to depth with the direction of the ray that sampled it,
+    // and mSigmaT is per unit depth, so the segment's optical depth is unchanged.
+    // mTOrigin is the ray distance of the origin of the ray segment that sampled it,
+    // see setVolumeRayOrigin().
     struct VolumeInputSegment
     {
         VolumeInputSegment *mNext;
-        float mTFront;
-        float mTBack;
+        float mZFront;
+        float mZBack;
         float mTOrigin;
         scene_rdl2::math::Color mSigmaT;
     };
+
+    // The factor converting a ray distance to deep Z for a ray with direction z component
+    // rayZ, kept positive so that per depth extinction stays finite.
+    static float volumeTtoZ(float rayZ) { return -rayZ > sMinVolumeTtoZ ? -rayZ : sMinVolumeTtoZ; }
 
     struct VolumeInputSegmentList
     {
@@ -354,9 +365,9 @@ private:
         unsigned mNumSegments;
     };
 
-    // One sample of the channel data (radiance + aovs) at a location mT along
+    // One sample of the channel data (radiance + aovs) at depth mZ along
     // the ray inside the volume.  mTransmittance gives the transmittance from the
-    // camera to the location mT.  The sample may have an arbitrary number of RGB
+    // camera to the location mZ.  The sample may have an arbitrary number of RGB
     // and aov channels, hence the zero-length array which is a placeholder for
     // the channel data.
     // mTOrigin and mPixelSample let mergeSegments() leave out a sample whose pixel sample
@@ -366,7 +377,7 @@ private:
     struct VolumeSample
     {
         VolumeSample *mNext;
-        float mT;
+        float mZ;
         scene_rdl2::math::Color mTransmittance;
         float mTOrigin;
         int mPixelSample;
@@ -386,16 +397,12 @@ private:
     struct VolumeOutputSegment
     {
         VolumeOutputSegment *mNext;
-        float mTFront;
-        float mTBack;
+        // Deep Z of the segment's front and back.
+        float mZFront;
+        float mZBack;
 
-        // mTtoZ is a scaling value that converts ray T values to deep Z values.
-        // We work in ray T space right up until the deep file export.  This
-        // keeps things consistent between hard surfaces and volumes.
-        float mTtoZ;
-
-        // The combined sigmaT for the segment, created by merging the sigmaTs of
-        // multiple VolumeInputSegments.
+        // The combined sigmaT per unit depth for the segment, created by merging the
+        // sigmaTs of multiple VolumeInputSegments.
         scene_rdl2::math::Color mSigmaT;
 
         // VolumeOutputSegments can be partially occluded by hard surfaces.
@@ -441,16 +448,13 @@ private:
         // Max number of pixel samples... we just discard any samples over this limit.
         static const unsigned mMaxPixelSamples = 1024;
 
-        // For each pixel sample we accumulate the ray.z value and then divide it
-        // by the number of pixel samples to produce an average ray Z value for
-        // the pixel.  This is needed to properly handle camera motion blur where the
-        // ray.z value varies significantly between the pixel samples.
-        float mAccumRayZ;
-
         // Offset added to the t values of the ray segment being integrated, and the
         // volume transmittance in front of it, see setVolumeRayOrigin().
         float mTOrigin;
         scene_rdl2::math::Color mFrontTransmittance;
+
+        // The volumeTtoZ() of the ray segment being integrated, see setVolumeRayOrigin().
+        float mTtoZ;
 
         // The pixel sample the current camera sample adds its volume segments to:
         // sNoSample until it adds its first, sDroppedSample past mMaxPixelSamples.
@@ -548,6 +552,7 @@ private:
     bool mHasMinMaxChannels = false;
 
     static constexpr float sVolumeOriginTolerance = 1e-5f;
+    static constexpr float sMinVolumeTtoZ = 1e-6f;
 
     // total number of beauty + aov channels
     unsigned mNumChannels;

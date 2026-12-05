@@ -617,7 +617,7 @@ PathIntegrator::computeRadianceRecurse0(pbr::TLState *pbrTls, mcrt_common::RayDi
     bool ignoreVolumes = (deepParams && deepParams->mIgnoreVolumes);
     if (!ignoreVolumes) {
         if (deepParams) {
-            deepParams->mDeepBuffer->setVolumeRayOrigin(pbrTls, pv.pathDistance,
+            deepParams->mDeepBuffer->setVolumeRayOrigin(pbrTls, pv.pathDistance, ray.dir.z,
                                                       deepParams->mVolumeFrontTransmittance);
         }
         hitVolume = computeRadianceVolume(pbrTls, ray, sp, pv, lobeType,

@@ -418,11 +418,12 @@ DeepBuffer::finishPixel(unsigned threadIdx, unsigned x, unsigned y, unsigned num
 }
 
 void
-DeepBuffer::setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin,
+DeepBuffer::setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin, float rayZ,
                                const scene_rdl2::math::Color& frontTransmittance)
 {
     VolumePixelBuffer &vpb = mVolumePixelBuffers[pbrTls->mThreadIdx];
     vpb.mTOrigin = tOrigin;
+    vpb.mTtoZ = volumeTtoZ(rayZ);
     vpb.mFrontTransmittance = frontTransmittance;
 }
 
@@ -433,6 +434,7 @@ DeepBuffer::beginVolumeSample(pbr::TLState *pbrTls)
     vpb.assignPendingSamples(VolumePixelBuffer::sDroppedSample);
     vpb.mOpenSample = VolumePixelBuffer::sNoSample;
     vpb.mTOrigin = 0.f;
+    vpb.mTtoZ = 1.f;
     vpb.mFrontTransmittance = scene_rdl2::math::Color(1.f);
 }
 
@@ -465,23 +467,23 @@ DeepBuffer::addVolumeSegments(pbr::TLState *pbrTls,
         int subpixelIdx = subpixelY * 8 + subpixelX;
         uint64_t maskBit = 1ull << subpixelIdx;
 
-        vpb.mAccumRayZ += rayZ;  // taking the avg of this when converting T to Z
         vpb.mOpenSample = vpb.mNumPixelSamples++;
         vpb.mMaskBits[vpb.mOpenSample] = maskBit;
         vpb.assignPendingSamples(vpb.mOpenSample);
     }
 
-    // copy in the segment data
+    // copy in the segment data, converted to depth with this ray's direction
+    const float tToZ = volumeTtoZ(rayZ);
     VolumeInputSegmentList& isl = vpb.mInputSegmentLists[vpb.mOpenSample];
     isl.mNumSegments += numVps;
     for (int i = 0; i < numVps; i++) {
         const pbr::VolumeProperties& props = vp[i];
         VolumeInputSegment *segment = (VolumeInputSegment*)pbrTls->mPixelArena->alloc(sizeof(VolumeInputSegment));
         segment->mNext = nullptr;
-        segment->mTFront = vpb.mTOrigin + props.mTStart;
-        segment->mTBack = vpb.mTOrigin + (props.mTStart + props.mDelta);
+        segment->mZFront = (vpb.mTOrigin + props.mTStart) * tToZ;
+        segment->mZBack = (vpb.mTOrigin + (props.mTStart + props.mDelta)) * tToZ;
         segment->mTOrigin = vpb.mTOrigin;
-        segment->mSigmaT = props.mSigmaT;
+        segment->mSigmaT = props.mSigmaT / tToZ;
         if (isl.mFirst == nullptr) {
             isl.mFirst = segment;
             isl.mLast = segment;
@@ -506,7 +508,7 @@ DeepBuffer::addVolumeSample(pbr::TLState *pbrTls,
     VolumeSample *sample = (VolumeSample*)pbrTls->mPixelArena->alloc(getVolumeSampleSize());
     sample->mNext = vpb.mSampleList;  // put at the start of the list
     vpb.mSampleList = sample;
-    sample->mT = vpb.mTOrigin + t;
+    sample->mZ = (vpb.mTOrigin + t) * vpb.mTtoZ;
     sample->mTransmittance = vpb.mFrontTransmittance * transmittance;
     sample->mTOrigin = vpb.mTOrigin;
     sample->mPixelSample = vpb.mOpenSample;
@@ -684,8 +686,8 @@ void DeepBuffer::VolumePixelBuffer::clear()
 {
     mCurrentX = 0xffffffff;
     mCurrentY = 0xffffffff;
-    mAccumRayZ = 0.f;
     mTOrigin = 0.f;
+    mTtoZ = 1.f;
     mFrontTransmittance = scene_rdl2::math::Color(1.f);
     mOpenSample = sNoSample;
 
@@ -721,18 +723,18 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
 
     // We need to figure out how many segments the merged output segment list has.
     // Use the average segment length across all the segments in the set of
-    // input segment lists and the min/max t extents of all those segments.
+    // input segment lists and the min/max depth extents of all those segments.
     unsigned totalNumSegments = 0;
     float totalSegmentLength = 0.f;
-    float minT = FLT_MAX;
-    float maxT = -FLT_MAX;
+    float minZ = FLT_MAX;
+    float maxZ = -FLT_MAX;
     for (unsigned ps = 0; ps < mNumPixelSamples; ps++) {
         totalNumSegments += mInputSegmentLists[ps].mNumSegments;
-        float sampleMinT = mInputSegmentLists[ps].mFirst->mTFront;
-        float sampleMaxT = mInputSegmentLists[ps].mLast->mTBack;
-        totalSegmentLength += (sampleMaxT - sampleMinT);
-        minT = std::min(minT, sampleMinT);
-        maxT = std::max(maxT, sampleMaxT);
+        float sampleMinZ = mInputSegmentLists[ps].mFirst->mZFront;
+        float sampleMaxZ = mInputSegmentLists[ps].mLast->mZBack;
+        totalSegmentLength += (sampleMaxZ - sampleMinZ);
+        minZ = std::min(minZ, sampleMinZ);
+        maxZ = std::max(maxZ, sampleMaxZ);
     }
     if (totalNumSegments == 0 && !storedSegments) {
         return nullptr;
@@ -750,39 +752,33 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
         scene_rdl2::math::Color transmittance(1.f);
         for (const VolumeOutputSegment *seg = storedSegments; seg; seg = seg->mNext) {
             stored.push_back({seg, transmittance});
-            transmittance *= exp(-seg->mSigmaT * (seg->mTBack - seg->mTFront));
+            transmittance *= exp(-seg->mSigmaT * (seg->mZBack - seg->mZFront));
         }
     }
 
     // Bin boundaries: evenly spaced over this pass's segments and the stored ones, or the
     // stored boundaries when this pass has no volume segments.
-    std::vector<float> binT;
-    float deltaT = 0.f;
+    std::vector<float> binZ;
+    float deltaZ = 0.f;
     if (totalNumSegments > 0) {
         float avgLength = totalSegmentLength / totalNumSegments;
         if (!stored.empty()) {
-            minT = std::min(minT, stored.front().mSegment->mTFront);
-            maxT = std::max(maxT, stored.back().mSegment->mTBack);
+            minZ = std::min(minZ, stored.front().mSegment->mZFront);
+            maxZ = std::max(maxZ, stored.back().mSegment->mZBack);
         }
-        unsigned numBins = (unsigned)ceil((maxT - minT) / avgLength);
-        deltaT = ((maxT - minT) / numBins);
-        binT.resize(numBins + 1);
+        unsigned numBins = (unsigned)ceil((maxZ - minZ) / avgLength);
+        deltaZ = ((maxZ - minZ) / numBins);
+        binZ.resize(numBins + 1);
         for (unsigned s = 0; s <= numBins; s++) {
-            binT[s] = minT + deltaT * s;
+            binZ[s] = minZ + deltaZ * s;
         }
     } else {
-        binT.push_back(stored.front().mSegment->mTFront);
+        binZ.push_back(stored.front().mSegment->mZFront);
         for (const StoredSegment &ss : stored) {
-            binT.push_back(ss.mSegment->mTBack);
+            binZ.push_back(ss.mSegment->mZBack);
         }
     }
-    const unsigned newNumSegments = binT.size() - 1;
-
-    float tToZ = mNumPixelSamples > 0 ? -(mAccumRayZ / mNumPixelSamples) : stored.front().mSegment->mTtoZ;
-    if (mNumPixelSamples > 0 && !stored.empty()) {
-        tToZ = (stored.front().mSegment->mTtoZ * storedSamples + tToZ * mNumPixelSamples) /
-               (storedSamples + mNumPixelSamples);
-    }
+    const unsigned newNumSegments = binZ.size() - 1;
 
     // Create the merged output segment list.
     VolumeOutputSegment* firstOutputSegment = nullptr;
@@ -797,10 +793,9 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
             prevOutputSegment->mNext = outputSegment;
         }
         outputSegment->mNext = nullptr;
-        // T values for output segments are just evenly spaced
-        outputSegment->mTFront = binT[s];
-        outputSegment->mTBack = binT[s + 1];
-        outputSegment->mTtoZ = tToZ;
+        // Z values for output segments are just evenly spaced
+        outputSegment->mZFront = binZ[s];
+        outputSegment->mZBack = binZ[s + 1];
         // The output sigmaT is merged below.
         outputSegment->mSigmaT = scene_rdl2::math::Color(0, 0, 0);
         // Radiance and AOVs are merged below.
@@ -843,8 +838,8 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
     VolumeOutputSegment* destSegment = firstOutputSegment;
     unsigned destIdx = 0;
     while (destSegment) {
-        float destTFront = destSegment->mTFront;
-        float destTBack = destSegment->mTBack;
+        float destZFront = destSegment->mZFront;
+        float destZBack = destSegment->mZBack;
 
         for (unsigned ps = 0; ps < mNumPixelSamples; ps++) {
 
@@ -854,7 +849,7 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
             VolumeInputSegment* srcSeg = mInputSegmentLists[ps].mFirst;
             while (srcSeg) {
 
-                if (destTBack < srcSeg->mTFront) {
+                if (destZBack < srcSeg->mZFront) {
                     //                       tfront          tback
                     // src:                     +--------------+
                     // dest:        +-------+
@@ -866,12 +861,12 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                     break;
                 }
 
-                float overlap = scene_rdl2::math::clamp(srcSeg->mTBack, destTFront, destTBack) -
-                                scene_rdl2::math::clamp(srcSeg->mTFront, destTFront, destTBack);
+                float overlap = scene_rdl2::math::clamp(srcSeg->mZBack, destZFront, destZBack) -
+                                scene_rdl2::math::clamp(srcSeg->mZFront, destZFront, destZBack);
 
                 // sum in a fraction of the src segment's sigmaT based on the amount
                 //  of overlap with the dest segment
-                float relativeOverlap = overlap / (destTBack - destTFront);
+                float relativeOverlap = overlap / (destZBack - destZFront);
                 destSigmaT += srcSeg->mSigmaT * relativeOverlap;
 
                 srcSeg = srcSeg->mNext;
@@ -1004,13 +999,13 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                     // origin of the ray segment that sampled the volume at this depth.
                     // Each pixel sample has its single 8x8 coverage mask bit set in mMaskBits.
                     const VolumeInputSegment *&originSegment = originSegments[ps];
-                    while (originSegment->mNext && originSegment->mNext->mTFront <= outputSegment->mTFront) {
+                    while (originSegment->mNext && originSegment->mNext->mZFront <= outputSegment->mZFront) {
                         originSegment = originSegment->mNext;
                     }
                     bool isBlocked = deepBuffer.isBlockedByHardSurface(
                             hardSegments,
                             mMaskBits[ps],
-                            outputSegment->mTFront,
+                            outputSegment->mZFront,
                             originSegment->mTOrigin);
 
                     // If it's blocked, we need to ignore it completely or it will
@@ -1020,23 +1015,23 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                     // the properties of the volume behind.  Else...
                     if (!isBlocked) {
                         srcSigmaTSums[ps] += alignedSigmaTs[ps * newNumSegments + destIdx];
-                        expSum += exp(-srcSigmaTSums[ps] * deltaT);
+                        expSum += exp(-srcSigmaTSums[ps] * deltaZ);
                         numUnblockedSamples++;
                     }
 
                 } else {
                     // Missed the volume.  Assume zero sigmaT (vacuum).
-                    // expSum += exp(scene_rdl2::math::Color(0.f) * deltaT);
+                    // expSum += exp(scene_rdl2::math::Color(0.f) * deltaZ);
                     expSum += scene_rdl2::math::Color(1.f);
                     numUnblockedSamples++;
                 }
             }
             // scene_rdl2::math::Color sigmaT = -log(expSum / std::min(mSamplesPerPixel, VolumePixelBuffer::mMaxPixelSamples)) /
-            //                     deltaT - destSigmaSum;
+            //                     deltaZ - destSigmaSum;
             // Corrected for blocked samples:
 
             /*
-            scene_rdl2::math::Color sigmaT = -log(expSum / numUnblockedSamples) / deltaT - destSigmaSum;
+            scene_rdl2::math::Color sigmaT = -log(expSum / numUnblockedSamples) / deltaZ - destSigmaSum;
             outputSegment->mSigmaT = sigmaT;
             outputSegment->mNumUnblockedSamples = numUnblockedSamples;
             destSigmaSum += sigmaT;
@@ -1046,47 +1041,47 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
             // It may become much larger than sigmaT and precision may be lost.
             // Note that if we expand the destSigmaSum += sigmaT expression:
             //
-            // destSigmaSum = destSigmaSum + -log(expSum / numUnblockedSamples) / deltaT - destSigmaSum
+            // destSigmaSum = destSigmaSum + -log(expSum / numUnblockedSamples) / deltaZ - destSigmaSum
             //
             // Note cancellation of destSigmaSum term.  Simplify:
             //
-            // destSigmaSum = -log(expSum / numUnblockedSamples) / deltaT
+            // destSigmaSum = -log(expSum / numUnblockedSamples) / deltaZ
             //
             // This avoids error accumulation.  The code can be rewritten as:
             if (!combine) {
-                scene_rdl2::math::Color logTerm = -log(expSum / numUnblockedSamples) / deltaT;
+                scene_rdl2::math::Color logTerm = -log(expSum / numUnblockedSamples) / deltaZ;
                 scene_rdl2::math::Color sigmaT = logTerm - destSigmaSum;
                 outputSegment->mSigmaT = sigmaT;
                 outputSegment->mNumUnblockedSamples = numUnblockedSamples;
                 destSigmaSum = logTerm;
             } else {
-                const float binFront = outputSegment->mTFront;
-                const float binBack = outputSegment->mTBack;
+                const float binFront = outputSegment->mZFront;
+                const float binBack = outputSegment->mZBack;
 
                 // The stored segment holding the bin's middle gives its unblocked count;
                 // in front of the stored segments every stored sample is unblocked.
                 const float binMid = 0.5f * (binFront + binBack);
-                while (storedIdx + 1 < stored.size() && stored[storedIdx].mSegment->mTBack <= binFront) {
+                while (storedIdx + 1 < stored.size() && stored[storedIdx].mSegment->mZBack <= binFront) {
                     storedIdx++;
                 }
                 size_t midIdx = storedIdx;
-                while (midIdx + 1 < stored.size() && stored[midIdx + 1].mSegment->mTFront <= binMid) {
+                while (midIdx + 1 < stored.size() && stored[midIdx + 1].mSegment->mZFront <= binMid) {
                     midIdx++;
                 }
                 unsigned storedUnblocked = storedSamples;
                 scene_rdl2::math::Color storedTransmittance(1.f);
-                if (!stored.empty() && binMid >= stored.front().mSegment->mTFront) {
+                if (!stored.empty() && binMid >= stored.front().mSegment->mZFront) {
                     storedUnblocked = stored[midIdx].mSegment->mNumUnblockedSamples;
                 }
 
                 // Stored transmittance at the bin back.
                 size_t backIdx = midIdx;
-                while (backIdx + 1 < stored.size() && stored[backIdx + 1].mSegment->mTFront <= binBack) {
+                while (backIdx + 1 < stored.size() && stored[backIdx + 1].mSegment->mZFront <= binBack) {
                     backIdx++;
                 }
-                if (!stored.empty() && binBack > stored.front().mSegment->mTFront) {
+                if (!stored.empty() && binBack > stored.front().mSegment->mZFront) {
                     const VolumeOutputSegment *seg = stored[backIdx].mSegment;
-                    const float depth = std::min(binBack, seg->mTBack) - seg->mTFront;
+                    const float depth = std::min(binBack, seg->mZBack) - seg->mZFront;
                     storedTransmittance = stored[backIdx].mTransmittanceFront * exp(-seg->mSigmaT * depth);
                 }
 
@@ -1104,11 +1099,11 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 // the segment's alpha: a homogeneous segment emits in proportion to its alpha,
                 // so a length share misplaces it whenever a bin boundary cuts the segment.
                 // Near-transparent segments fall back to the length share.
-                for (size_t k = storedIdx; k < stored.size() && stored[k].mSegment->mTFront < binBack; k++) {
+                for (size_t k = storedIdx; k < stored.size() && stored[k].mSegment->mZFront < binBack; k++) {
                     const VolumeOutputSegment *seg = stored[k].mSegment;
-                    const float length = seg->mTBack - seg->mTFront;
-                    const float partFront = std::max(seg->mTFront, binFront);
-                    const float partBack = std::min(seg->mTBack, binBack);
+                    const float length = seg->mZBack - seg->mZFront;
+                    const float partFront = std::max(seg->mZFront, binFront);
+                    const float partBack = std::min(seg->mZBack, binBack);
                     const float overlap = partBack - partFront;
                     if (length <= 0.f || overlap <= 0.f) {
                         continue;
@@ -1117,8 +1112,8 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                     const float segmentAlpha = 1.f - luminance(exp(-seg->mSigmaT * length));
                     if (segmentAlpha > 1e-4f) {
                         const float partAlpha =
-                            luminance(exp(-seg->mSigmaT * (partFront - seg->mTFront))) -
-                            luminance(exp(-seg->mSigmaT * (partBack - seg->mTFront)));
+                            luminance(exp(-seg->mSigmaT * (partFront - seg->mZFront))) -
+                            luminance(exp(-seg->mSigmaT * (partBack - seg->mZFront)));
                         share = std::min(std::max(partAlpha / segmentAlpha, 0.f), 1.f);
                     }
                     const float weight = luminance(stored[k].mTransmittanceFront) *
@@ -1206,8 +1201,8 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 if (combine) {
                     // Bins may differ in length here, so the run keeps a length-weighted
                     // mean sigmaT.
-                    const float length = outputSegment->mTBack - outputSegment->mTFront;
-                    const float nextLength = nextSegment->mTBack - nextSegment->mTFront;
+                    const float length = outputSegment->mZBack - outputSegment->mZFront;
+                    const float nextLength = nextSegment->mZBack - nextSegment->mZFront;
                     outputSegment->mSigmaT = (outputSegment->mSigmaT * length + nextSegment->mSigmaT * nextLength) /
                                              (length + nextLength);
                     for (int chan = 0; chan < deepBuffer.mNumChannels; chan++) {
@@ -1216,7 +1211,7 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 } else {
                     outputSegment->mSigmaT += nextSegment->mSigmaT;
                 }
-                outputSegment->mTBack = nextSegment->mTBack;
+                outputSegment->mZBack = nextSegment->mZBack;
                 outputSegment->mNext = nextSegment->mNext;
                 free(nextSegment);
                 currCount++;
@@ -1244,9 +1239,9 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
     }
 
     // We now have an optimized list of volume output segments, each with a sigmaT
-    // value and tFront/tBack distances.  The final step is to merge in all the
+    // value and zFront/zBack depths.  The final step is to merge in all the
     // radiance+aov sample data (VolumeSamples) into these segments.
-    // Each VolumeSample was computed at a ray distance mT and has an overall
+    // Each VolumeSample was computed at a depth mZ and has an overall
     // mTransmittance value, which is the total transmittance from the camera to
     // the location of the sample.  There's a problem... the mTransmittance is the
     // total transmittance for the original volume, not our optimized output segments
@@ -1287,8 +1282,8 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
         VolumeSample* sample = mSampleList;
         VolumeSample* prevSample = nullptr;
         while (sample) {
-            if ((sample->mT > outputSegment->mTFront && sample->mT <= outputSegment->mTBack) ||
-                (!outputSegment->mNext && sample->mT > outputSegment->mTBack)) {
+            if ((sample->mZ > outputSegment->mZFront && sample->mZ <= outputSegment->mZBack) ||
+                (!outputSegment->mNext && sample->mZ > outputSegment->mZBack)) {
 
                 // Derivation:
                 // The final pixel value in the flat render after applying mTransmittance is:
@@ -1296,7 +1291,7 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 //
                 // The final pixel value in the deep render is given by:
                 // pixel = luminance(totalTransmittance) *
-                //         luminance(exp(-outputSegment->mSigmaT * deltaT)) *
+                //         luminance(exp(-outputSegment->mSigmaT * deltaZ)) *
                 //         outputSegment->mChannels
                 //
                 // Note that luminance(totalTransmittance) is the transmittance up to
@@ -1308,19 +1303,19 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 //
                 // outputSegment->mChannels = luminance(sample->mTransmittance) * sample->mChannels /
                 //                            (luminance(totalTransmittance) *
-                //                             luminance(exp(-outputSegment->mSigmaT * deltaT)))
+                //                             luminance(exp(-outputSegment->mSigmaT * deltaZ)))
                 //
                 // outputSegment->mChannels = sample->mChannels * ratio
                 //
                 // ratio = luminance(sample->mTransmittance) /
                 //          (luminance(totalTransmittance) *
-                //           luminance(exp(-outputSegment->mSigmaT * deltaT)))
+                //           luminance(exp(-outputSegment->mSigmaT * deltaZ)))
                 //
                 // But, our ratio term in the code doesn't have the exp() term...
                 // OpenDCX requires the channels to be premultiplied by the transmittance
                 // of the segment, which means that:
                 //
-                // outputSegment->mChannels = sample->mChannels * ratio * luminance(exp(-outputSegment->mSigmaT * deltaT))
+                // outputSegment->mChannels = sample->mChannels * ratio * luminance(exp(-outputSegment->mSigmaT * deltaZ))
                 //
                 // The exp() term cancels out and we can avoid computing it.
 
@@ -1335,7 +1330,7 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 const bool isBlocked = ps >= 0 && static_cast<unsigned>(ps) < mNumPixelSamples &&
                     deepBuffer.isBlockedByHardSurface(hardSegments,
                                                       mMaskBits[ps],
-                                                      outputSegment->mTFront,
+                                                      outputSegment->mZFront,
                                                       sample->mTOrigin);
                 if (!isBlocked) {
                     for (int chan = 0; chan < deepBuffer.mNumChannels; chan++) {
@@ -1376,8 +1371,8 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
 
         // Update the total transmittance based on Beer's Law and then move to
         // the next output segment.
-        float deltaT = outputSegment->mTBack - outputSegment->mTFront;
-        totalTransmittance *= exp(-outputSegment->mSigmaT * deltaT);
+        float deltaZ = outputSegment->mZBack - outputSegment->mZFront;
+        totalTransmittance *= exp(-outputSegment->mSigmaT * deltaZ);
         outputSegment = outputSegment->mNext;
     }
 
@@ -1402,9 +1397,9 @@ DeepBuffer::writeVolumeSegments(VolumeOutputSegment* outputSegments,
         OPENDCX_INTERNAL_NAMESPACE::DeepSegment ds;
         OPENDCX_INTERNAL_NAMESPACE::Pixelf dp(chanSet);
 
-        // Convert t to z
-        ds.Zf = vs->mTFront * vs->mTtoZ;
-        ds.Zb = vs->mTBack * vs->mTtoZ;
+        // Volume segments are already in depth.
+        ds.Zf = vs->mZFront;
+        ds.Zb = vs->mZBack;
 
         ds.index = -1;   // unassigned
 
@@ -1416,8 +1411,8 @@ DeepBuffer::writeVolumeSegments(VolumeOutputSegment* outputSegments,
 
         // Apply Beer's Law to compute the transmittance between the front
         // and back of the segment.
-        float deltaT = vs->mTBack - vs->mTFront;
-        scene_rdl2::math::Color transmittance = exp(-vs->mSigmaT * deltaT);
+        float deltaZ = vs->mZBack - vs->mZFront;
+        scene_rdl2::math::Color transmittance = exp(-vs->mSigmaT * deltaZ);
 
         // Convert 3-channel transmittance to single-channel alpha
         scene_rdl2::math::Color alpha3 = scene_rdl2::math::Color(1, 1, 1) - transmittance;
