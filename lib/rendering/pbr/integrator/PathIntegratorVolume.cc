@@ -2664,6 +2664,45 @@ PathIntegrator::decoupledRayMarching(pbr::TLState *pbrTls,
         scene_rdl2::math::Color tr = exp(-sigmaT * (t1 - t0));
         scene_rdl2::math::Color trh = exp(-sigmaTh * (t1 - t0));
 
+        // Deep output gets this interval's emission spread over equal sub-intervals, so a
+        // holdout or deep merge bin that cuts the interval gets each part's share.  Each
+        // sample holds its sub-interval's emission integral attenuated from t0, with the
+        // transmittance in front of t0 passed separately as in the stepped branches; the
+        // last sample takes the remainder so the samples sum to the flat LVeLocal / vt.
+        const auto addHomogeneousDeepEmission = [&](const scene_rdl2::math::Color& emission) {
+            constexpr int subStepCount = 16;
+            scene_rdl2::math::Color total = emission * (scene_rdl2::math::Color(1.0f) - tr);
+            total.r = scene_rdl2::math::isZero(sigmaT.r) ? 0.0f : total.r / sigmaT.r;
+            total.g = scene_rdl2::math::isZero(sigmaT.g) ? 0.0f : total.g / sigmaT.g;
+            total.b = scene_rdl2::math::isZero(sigmaT.b) ? 0.0f : total.b / sigmaT.b;
+            const float subDelta = (t1 - t0) / subStepCount;
+            const scene_rdl2::math::Color subTr = exp(-sigmaT * subDelta);
+            scene_rdl2::math::Color subLVe = emission * (scene_rdl2::math::Color(1.0f) - subTr);
+            subLVe.r = scene_rdl2::math::isZero(sigmaT.r) ? 0.0f : subLVe.r / sigmaT.r;
+            subLVe.g = scene_rdl2::math::isZero(sigmaT.g) ? 0.0f : subLVe.g / sigmaT.g;
+            subLVe.b = scene_rdl2::math::isZero(sigmaT.b) ? 0.0f : subLVe.b / sigmaT.b;
+            scene_rdl2::math::Color subFrontTr(1.0f);
+            scene_rdl2::math::Color remaining = total;
+            for (int s = 0; s < subStepCount; ++s) {
+                scene_rdl2::math::Color subSample;
+                if (s == subStepCount - 1) {
+                    subSample = scene_rdl2::math::max(remaining, scene_rdl2::math::Color(0.0f));
+                } else {
+                    subSample = subFrontTr * subLVe;
+                    remaining -= subSample;
+                }
+                deepParams->mDeepBuffer->addVolumeSample(
+                    pbrTls,
+                    deepParams->mPixelX,
+                    deepParams->mPixelY,
+                    t0 + (static_cast<float>(s) + 0.5f) * subDelta,
+                    vt.transmittance(),
+                    subSample,
+                    nullptr);
+                subFrontTr *= subTr;
+            }
+        };
+
         // integrate emission * e^(-sigmaT * t) from t0 to t1
         if (sampleEmission) {
             if (mVolumeOverlapMode == VolumeOverlapMode::SUM) {
@@ -2675,6 +2714,10 @@ PathIntegrator::decoupledRayMarching(pbr::TLState *pbrTls,
                     LVeLocal.g = scene_rdl2::math::isZero(sigmaT.g) ? 0.0f : LVeLocal.g / sigmaT.g;
                     LVeLocal.b = scene_rdl2::math::isZero(sigmaT.b) ? 0.0f : LVeLocal.b / sigmaT.b;
                     perVolumeLVe[volumeIds[i]] += LVeLocal;
+
+                    if (deepParams) {
+                        addHomogeneousDeepEmission(emission);
+                    }
                 }
             } else {
                 MNRY_ASSERT(volumeIdSampled != -1);
@@ -2684,6 +2727,10 @@ PathIntegrator::decoupledRayMarching(pbr::TLState *pbrTls,
                 LVeLocal.g = scene_rdl2::math::isZero(sigmaT.g) ? 0.0f : LVeLocal.g / sigmaT.g;
                 LVeLocal.b = scene_rdl2::math::isZero(sigmaT.b) ? 0.0f : LVeLocal.b / sigmaT.b;
                 perVolumeLVe[volumeIdSampled] += LVeLocal;
+
+                if (deepParams) {
+                    addHomogeneousDeepEmission(emissions[0]);
+                }
             }
         }
 
@@ -2799,7 +2846,7 @@ PathIntegrator::decoupledRayMarching(pbr::TLState *pbrTls,
                                 pbrTls,
                                 deepParams->mPixelX,
                                 deepParams->mPixelY,
-                                t,
+                                t1,
                                 vt.transmittance(),
                                 emission * delta,
                                 nullptr);
@@ -2815,7 +2862,7 @@ PathIntegrator::decoupledRayMarching(pbr::TLState *pbrTls,
                             pbrTls,
                             deepParams->mPixelX,
                             deepParams->mPixelY,
-                            t,
+                            t1,
                             vt.transmittance(),
                             emission * delta,
                             nullptr);
