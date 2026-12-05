@@ -2670,6 +2670,11 @@ PathIntegrator::decoupledRayMarching(pbr::TLState *pbrTls,
         // transmittance in front of t0 passed separately as in the stepped branches; the
         // last sample takes the remainder so the samples sum to the flat LVeLocal / vt.
         const auto addHomogeneousDeepEmission = [&](const scene_rdl2::math::Color& emission) {
+            // The segments come from the volume properties, so zero samples would only cost
+            // arena memory and merge time.
+            if (isBlack(emission)) {
+                return;
+            }
             constexpr int subStepCount = 16;
             scene_rdl2::math::Color total = emission * (scene_rdl2::math::Color(1.0f) - tr);
             total.r = scene_rdl2::math::isZero(sigmaT.r) ? 0.0f : total.r / sigmaT.r;
