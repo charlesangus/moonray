@@ -561,6 +561,18 @@ void shadeBundleHandler(mcrt_common::ThreadLocalState *tls, unsigned numEntries,
                         presenceRay->mPathVertex.pathPixelWeight *= (1.f - presences[i]);
                         presenceRay->mPathVertex.aovPathPixelWeight *= (1.f - presences[i]);
                         presenceRay->mPathVertex.pathThroughput *= (1.f - presences[i]);
+                        // integrateBundledv applies the volume in front of this surface to rs only after
+                        // this copy, and the continuation's own volume pass covers only the segment behind
+                        // the surface, so the front volume is carried over here.
+                        if (rs->mVolHit) {
+                            presenceRay->mPathVertex.pathThroughput *= rs->mVolTr * rs->mVolTh;
+                        }
+                        // Only primary rays write alpha, so only their continuations need the front alpha.
+                        presenceRay->mPresenceFrontTransparency = 1.f;
+                        if (ray->getDepth() == 0) {
+                            presenceRay->mPresenceFrontTransparency = rs->mPresenceFrontTransparency *
+                                (rs->mVolHit ? reduceTransparency(rs->mVolTalpha) : 1.f);
+                        }
                         presenceRay->mPathVertex.presenceDepth++;
                         presenceRay->mPathVertex.totalPresence = totalPresence;
                         presenceRay->mRay.geomID = -1;

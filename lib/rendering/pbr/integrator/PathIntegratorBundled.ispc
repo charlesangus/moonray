@@ -120,7 +120,8 @@ fillBundledRadiance(       uniform PbrTLState *     uniform pbrTls,
     // For each primary ray which takes this code path, we want to initialize
     // the frame buffer alpha to the pathPixelWeight. Rays at higher depths only
     // subtract transparency from this value.
-    const varying float alpha = (depth ? 0.f : pathPixelWeight) - transparency * pathPixelWeight;
+    const varying float alpha = depth ? -transparency * pathPixelWeight :
+        pathPixelWeight - rayState.mPresenceFrontTransparency * transparency * pathPixelWeight;
 
     if (!isBlack(radiance) || !isEqual(pathPixelWeight, 0.f) || !isEqual(alpha, 0.f)) {
 

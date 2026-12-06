@@ -761,6 +761,7 @@ addIndirectOrDirectVisibleContributionsBundled( const uniform PathIntegrator * u
             rayState->mSubpixel.mPixel = parentRayState.mSubpixel.mPixel;
 
             rayState->mTilePass = parentRayState.mTilePass;
+            rayState->mPresenceFrontTransparency = 1.f;
             rayState->mDeepDataHandle = parentRayState.mDeepDataHandle;
             // Since cryptomatte records radiance information, its handle actually also needs to be acquired
             rayState->mCryptomatteDataHandle = parentRayState.mCryptomatteDataHandle;

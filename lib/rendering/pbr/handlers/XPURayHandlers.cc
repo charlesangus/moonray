@@ -464,7 +464,8 @@ xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
                     // We will add the radiance from the volume to the radiance
                     // queue and set the alpha based on the volume alpha.
                     const float alpha = ray.getDepth() == 0 ?
-                        rs.mPathVertex.pathPixelWeight * (1.0f - reduceTransparency(rs.mVolTalpha)) : 0.f;
+                        rs.mPathVertex.pathPixelWeight *
+                        (1.0f - rs.mPresenceFrontTransparency * reduceTransparency(rs.mVolTalpha)) : 0.f;
                     BundledRadiance rad;
                     rad.mRadiance = RenderColor(rs.mVolRad.r, rs.mVolRad.g, rs.mVolRad.b, alpha);
                     rad.mPathPixelWeight = rs.mPathVertex.pathPixelWeight;
@@ -572,19 +573,24 @@ xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
                             // opaque in alpha (e.g. a distant or env light).
                             // There is a volume along this ray.  The volume
                             // alpha transmission determines the alpha contribution.
-                            alpha = rs->mPathVertex.pathPixelWeight * (1.f - reduceTransparency(rs->mVolTalpha));
+                            alpha = rs->mPathVertex.pathPixelWeight *
+                                (1.f - rs->mPresenceFrontTransparency * reduceTransparency(rs->mVolTalpha));
                         } else {
                             // We hit a visible light, but the light is not
                             // opaque in alpha (e.g. a distant or env light).
                             // There is no volume along the ray.
-                            // The alpha contribution is 0.
-                            alpha = 0.f;
+                            // Only a volume in front of a presence surface this
+                            // ray continued through contributes alpha.
+                            alpha = rs->mPathVertex.pathPixelWeight * (1.f - rs->mPresenceFrontTransparency);
                         }
                     } else if (rs->mVolHit) {
                         // We didn't hit a visible light.  We didn't hit geometry.
                         // But we did pass through a volume.
                         // The volume alpha transmission determines the alpha contribution.
-                        alpha = rs->mPathVertex.pathPixelWeight * (1.f - reduceTransparency(rs->mVolTalpha));
+                        alpha = rs->mPathVertex.pathPixelWeight *
+                            (1.f - rs->mPresenceFrontTransparency * reduceTransparency(rs->mVolTalpha));
+                    } else {
+                        alpha = rs->mPathVertex.pathPixelWeight * (1.f - rs->mPresenceFrontTransparency);
                     }
                 }
 

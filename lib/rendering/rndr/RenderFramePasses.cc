@@ -1294,6 +1294,7 @@ RenderDriver::renderPixelVectorSamples(pbr::TLState *pbrTls,
         rs->mTilePass = pbr::makeTilePass(params->mTileIdx, group.mPassIdx);
 
         rs->mParentLobeLightSets.mNumLightSets = 0;
+        rs->mPresenceFrontTransparency = 1.f;
 
         if (deepBuffer != nullptr) {
             rs->mDeepDataHandle = pbrTls->allocList(sizeof(pbr::DeepData), 1);
