@@ -408,7 +408,6 @@ DeepBuffer::finishPixel(unsigned threadIdx, unsigned x, unsigned y, unsigned num
         mVolumeOutputSegments[idx] = vpb.mergeSegments(*this,
                                                        passSamples,
                                                        mVolCompressionRes,
-                                                       mHardSurfaceSegments[0][idx],
                                                        storedSegments,
                                                        storedSamples);
         freeVolumeOutputSegments(storedSegments);
@@ -425,6 +424,24 @@ DeepBuffer::setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin, float rayZ,
     vpb.mTOrigin = tOrigin;
     vpb.mTtoZ = volumeTtoZ(rayZ);
     vpb.mFrontTransmittance = frontTransmittance;
+}
+
+void
+DeepBuffer::setVolumeRayEnd(pbr::TLState *pbrTls, float t)
+{
+    VolumePixelBuffer &vpb = mVolumePixelBuffers[pbrTls->mThreadIdx];
+    if (vpb.mOpenSample >= 0) {
+        vpb.mEndZ[vpb.mOpenSample] = (vpb.mTOrigin + t) * vpb.mTtoZ;
+    }
+}
+
+void
+DeepBuffer::clearVolumeRayEnd(pbr::TLState *pbrTls)
+{
+    VolumePixelBuffer &vpb = mVolumePixelBuffers[pbrTls->mThreadIdx];
+    if (vpb.mOpenSample >= 0) {
+        vpb.mEndZ[vpb.mOpenSample] = FLT_MAX;
+    }
 }
 
 void
@@ -462,13 +479,8 @@ DeepBuffer::addVolumeSegments(pbr::TLState *pbrTls,
             return;
         }
 
-        unsigned subpixelX = (uint8_t)(sx * 8.f);
-        unsigned subpixelY = (uint8_t)(sy * 8.f);
-        int subpixelIdx = subpixelY * 8 + subpixelX;
-        uint64_t maskBit = 1ull << subpixelIdx;
-
         vpb.mOpenSample = vpb.mNumPixelSamples++;
-        vpb.mMaskBits[vpb.mOpenSample] = maskBit;
+        vpb.mEndZ[vpb.mOpenSample] = FLT_MAX;
         vpb.assignPendingSamples(vpb.mOpenSample);
     }
 
@@ -482,7 +494,6 @@ DeepBuffer::addVolumeSegments(pbr::TLState *pbrTls,
         segment->mNext = nullptr;
         segment->mZFront = (vpb.mTOrigin + props.mTStart) * tToZ;
         segment->mZBack = (vpb.mTOrigin + (props.mTStart + props.mDelta)) * tToZ;
-        segment->mTOrigin = vpb.mTOrigin;
         segment->mSigmaT = props.mSigmaT / tToZ;
         if (isl.mFirst == nullptr) {
             isl.mFirst = segment;
@@ -510,7 +521,6 @@ DeepBuffer::addVolumeSample(pbr::TLState *pbrTls,
     vpb.mSampleList = sample;
     sample->mZ = (vpb.mTOrigin + t) * vpb.mTtoZ;
     sample->mTransmittance = vpb.mFrontTransmittance * transmittance;
-    sample->mTOrigin = vpb.mTOrigin;
     sample->mPixelSample = vpb.mOpenSample;
     sample->mChannels[0] = rgb[0];
     sample->mChannels[1] = rgb[1];
@@ -709,7 +719,6 @@ DeepBuffer::VolumeOutputSegment*
 DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                                              unsigned samplesPerPixel,
                                              unsigned volCompressionRes,
-                                             const HardSurfaceSegment *hardSegments,
                                              const VolumeOutputSegment *storedSegments,
                                              unsigned storedSamples)
 {
@@ -972,11 +981,6 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
     // the transmittance at the bin front.
     {
         std::vector<scene_rdl2::math::Color> srcSigmaTSums(mNumPixelSamples, scene_rdl2::math::Color(0.f));
-        // The input segment of each pixel sample whose origin applies at the current bin.
-        std::vector<const VolumeInputSegment *> originSegments(mNumPixelSamples);
-        for (unsigned ps = 0; ps < mNumPixelSamples; ps++) {
-            originSegments[ps] = mInputSegmentLists[ps].mFirst;
-        }
         scene_rdl2::math::Color destSigmaSum(0.f);
         scene_rdl2::math::Color destOpticalDepth(0.f);
         size_t storedIdx = 0;
@@ -995,26 +999,21 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 //  less than samplesPerPixel.  The remaining samples missed the volume.
                 if (ps < mNumPixelSamples) {
                     // Intersected the volume.
-                    // Check if this pixel sample is blocked by a hard surface, past the
-                    // origin of the ray segment that sampled the volume at this depth.
-                    // Each pixel sample has its single 8x8 coverage mask bit set in mMaskBits.
-                    const VolumeInputSegment *&originSegment = originSegments[ps];
-                    while (originSegment->mNext && originSegment->mNext->mZFront <= outputSegment->mZFront) {
-                        originSegment = originSegment->mNext;
-                    }
-                    bool isBlocked = deepBuffer.isBlockedByHardSurface(
-                            hardSegments,
-                            mMaskBits[ps],
-                            outputSegment->mZFront,
-                            originSegment->mTOrigin);
-
-                    // If it's blocked, we need to ignore it completely or it will
-                    // incorrectly weight the merged sigmaT value.  This is because
-                    // it is missing information as moonray terminates ray traversal
-                    // at the first hard surface inside the volume, so we don't know
-                    // the properties of the volume behind.  Else...
-                    if (!isBlocked) {
-                        srcSigmaTSums[ps] += alignedSigmaTs[ps * newNumSegments + destIdx];
+                    // A pixel sample whose ray ended at a surface in front of this bin is
+                    // blocked: it is ignored completely or it would incorrectly weight the
+                    // merged sigmaT value, as moonray terminates ray traversal at the
+                    // surface, so we don't know the properties of the volume behind.
+                    // A ray ending inside the bin sampled only its front part, so its
+                    // sigmaT, averaged over the whole bin, is stretched over that part
+                    // instead of treating the rest of the bin as vacuum.
+                    const float binLength = outputSegment->mZBack - outputSegment->mZFront;
+                    const float covered = mEndZ[ps] - outputSegment->mZFront;
+                    if (covered > sMinCoveredBinFraction * binLength) {
+                        scene_rdl2::math::Color srcSigmaT = alignedSigmaTs[ps * newNumSegments + destIdx];
+                        if (covered < binLength) {
+                            srcSigmaT *= binLength / covered;
+                        }
+                        srcSigmaTSums[ps] += srcSigmaT;
                         expSum += exp(-srcSigmaTSums[ps] * deltaZ);
                         numUnblockedSamples++;
                     }
@@ -1322,21 +1321,27 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 // Correction ratio of original transmittance and new transmittance
                 float ratio = luminance(sample->mTransmittance) / luminance(totalTransmittance);
 
-                // mNumUnblockedSamples leaves out the pixel samples blocked at the segment
-                // front, so their radiance is left out too.  The subpixel mask bits can be
-                // shared by samples that missed a surface and samples that hit it, which
-                // blocks the former although they sampled the volume.
+                // mNumUnblockedSamples leaves out the pixel samples whose rays ended in
+                // front of the segment, so their radiance is left out too.  A ray ending
+                // inside the segment counts for all of it, so the radiance it gathered in
+                // front of its end is stretched over the segment as its sigmaT was: a
+                // homogeneous segment emits in proportion to its alpha.
                 const int ps = sample->mPixelSample;
-                const bool isBlocked = ps >= 0 && static_cast<unsigned>(ps) < mNumPixelSamples &&
-                    deepBuffer.isBlockedByHardSurface(hardSegments,
-                                                      mMaskBits[ps],
-                                                      outputSegment->mZFront,
-                                                      sample->mTOrigin);
-                if (!isBlocked) {
-                    for (int chan = 0; chan < deepBuffer.mNumChannels; chan++) {
-                        // Apply correction and sum this into the current output segment.
-                        outputSegment->mChannels[chan] += sample->mChannels[chan] * ratio;
+                if (ps >= 0 && static_cast<unsigned>(ps) < mNumPixelSamples) {
+                    const float length = outputSegment->mZBack - outputSegment->mZFront;
+                    const float covered = mEndZ[ps] - outputSegment->mZFront;
+                    if (covered <= sMinCoveredBinFraction * length) {
+                        ratio = 0.f;
+                    } else if (covered < length) {
+                        const float sigmaT = luminance(outputSegment->mSigmaT);
+                        const float coveredAlpha = 1.f - std::exp(-sigmaT * covered);
+                        ratio *= coveredAlpha > 1e-6f ?
+                            (1.f - std::exp(-sigmaT * length)) / coveredAlpha : length / covered;
                     }
+                }
+                for (int chan = 0; chan < deepBuffer.mNumChannels; chan++) {
+                    // Apply correction and sum this into the current output segment.
+                    outputSegment->mChannels[chan] += sample->mChannels[chan] * ratio;
                 }
 
                 // Remove the sample from the list as it can only overlap one output

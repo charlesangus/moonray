@@ -696,6 +696,9 @@ PathIntegrator::computeRadianceRecurse0(pbr::TLState *pbrTls, mcrt_common::RayDi
         deepParams->mNormal = ray.getNg();
         deepParams->mPresenceRadiance = scene_rdl2::math::sBlack;
         deepParams->mSurfaceWeight = 0.f;
+        if (!ignoreVolumes) {
+            deepParams->mDeepBuffer->setVolumeRayEnd(pbrTls, tHit);
+        }
     }
 
     //---------------------------------------------------------------------
@@ -1757,7 +1760,8 @@ PathIntegrator::computeRadiancePresence(pbr::TLState *pbrTls, mcrt_common::RayDi
 
     float rayNear = rayEpsilon;
     float rayFar = ray.getOrigTfar() - ray.tfar;
-    if (totalPresence >= mPresenceThreshold || prevPv.presenceDepth >= mMaxPresenceDepth) {
+    const bool endPresence = totalPresence >= mPresenceThreshold || prevPv.presenceDepth >= mMaxPresenceDepth;
+    if (endPresence) {
         // The cleanest way to terminate presence traversal is to make it impossible for the
         // presence continuation ray to hit any more geometry.  This means we assume empty space
         // past the last presence intersection, which will set the pixel's alpha to the
@@ -1834,6 +1838,9 @@ PathIntegrator::computeRadiancePresence(pbr::TLState *pbrTls, mcrt_common::RayDi
             presenceDeepParams.mPresenceAovs = nullptr;
             presenceDeepParams.mVolumeFrontTransmittance =
                 deepParams->mVolumeFrontTransmittance * vt.transmittance();
+            if (!endPresence && !deepParams->mIgnoreVolumes) {
+                deepParams->mDeepBuffer->clearVolumeRayEnd(pbrTls);
+            }
             if (splitAovs) {
                 layerAovs = arena->allocArray<float>(aovSchema.numChannels());
                 layerBehindAovs = arena->allocArray<float>(aovSchema.numChannels());
@@ -1881,7 +1888,9 @@ PathIntegrator::computeRadiancePresence(pbr::TLState *pbrTls, mcrt_common::RayDi
     }
 
     vt.mTransmittanceE *= vtPresence.mTransmittanceE;
-    transparency = (1 - presence) * presenceTransparency;
+    // The continuation's radiance already carries the volume in front through newPv's
+    // path throughput; its transparency only covers what lies behind the surface.
+    transparency = reduceTransparency(vt.mTransmittanceAlpha) * (1 - presence) * presenceTransparency;
     return presenceRadiance;
 }
 

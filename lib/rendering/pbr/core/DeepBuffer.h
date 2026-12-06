@@ -114,6 +114,13 @@ public:
     void setVolumeRayOrigin(pbr::TLState *pbrTls, float tOrigin, float rayZ,
                             const scene_rdl2::math::Color& frontTransmittance);
 
+    // The camera sample's ray hit a surface at distance t along the ray segment of the
+    // last setVolumeRayOrigin().  Unless a presence continuation goes on past it
+    // (clearVolumeRayEnd()), the ray sampled no volume behind it, so its pixel sample
+    // adds no extinction or radiance there.
+    void setVolumeRayEnd(pbr::TLState *pbrTls, float t);
+    void clearVolumeRayEnd(pbr::TLState *pbrTls);
+
     // Starts a camera sample: the volume segments it adds next, across all its presence
     // continuation segments, form one pixel sample.
     void beginVolumeSample(pbr::TLState *pbrTls);
@@ -245,33 +252,6 @@ private:
         return std::isfinite(value) ? value : 0.f;
     }
 
-    // Traverse a HardSurfaceSegment linked list and check if the specified
-    // subpixel (mask bit) is blocked by the hard surface at depth z.
-    // Hard surfaces starting at or in front of tOrigin were passed through by the ray
-    // segment that sampled the volume, so they do not block it.  That test stays in ray
-    // distance: the surface's front is the nearest distance of the rays that hit it, so it
-    // never lies past the origin of a ray that passed through it, which a depth converted
-    // with another ray's direction would not guarantee.
-    bool isBlockedByHardSurface(const HardSurfaceSegment *firstSegment,
-                                uint64_t maskBit,
-                                float z,
-                                float tOrigin) const
-    {
-        uint64_t mask = 0;
-        const HardSurfaceSegment *current = firstSegment;
-        while (current) {
-            if (-current->mTBack * current->mRayZ < z &&
-                (tOrigin <= 0.f || current->mTFront > tOrigin * (1.f + sVolumeOriginTolerance))) {
-                mask |= current->mMask;
-                if (mask & maskBit) {
-                    return true;
-                }
-            }
-            current = current->mNext;
-        }
-        return false;
-    }
-
     // The channels write() and resolveRows() fill: the deep IDs, then, as ranges of deep channels in
     // channelsToOutput and as DCX channels in channelIdxs, the channels of aovs named by aovChannelNames.
     void addOutputChannels(const std::vector<int>& aovs,
@@ -343,14 +323,11 @@ private:
     // Volume segments are kept in deep Z: mZFront and mZBack are the segment's ray
     // distances converted to depth with the direction of the ray that sampled it,
     // and mSigmaT is per unit depth, so the segment's optical depth is unchanged.
-    // mTOrigin is the ray distance of the origin of the ray segment that sampled it,
-    // see setVolumeRayOrigin().
     struct VolumeInputSegment
     {
         VolumeInputSegment *mNext;
         float mZFront;
         float mZBack;
-        float mTOrigin;
         scene_rdl2::math::Color mSigmaT;
     };
 
@@ -370,16 +347,15 @@ private:
     // camera to the location mZ.  The sample may have an arbitrary number of RGB
     // and aov channels, hence the zero-length array which is a placeholder for
     // the channel data.
-    // mTOrigin and mPixelSample let mergeSegments() leave out a sample whose pixel sample
-    // its sigmaT merge counts as blocked, so radiance is averaged over the same samples
-    // as transmittance.  mPixelSample is sNoSample until the camera sample opens its pixel
-    // sample, and sDroppedSample when it has none.
+    // mPixelSample lets mergeSegments() weigh a sample as its sigmaT merge weighs its pixel
+    // sample, so radiance is averaged over the same samples as transmittance.  mPixelSample
+    // is sNoSample until the camera sample opens its pixel sample, and sDroppedSample when
+    // it has none.
     struct VolumeSample
     {
         VolumeSample *mNext;
         float mZ;
         scene_rdl2::math::Color mTransmittance;
-        float mTOrigin;
         int mPixelSample;
         float mChannels[0];
     };
@@ -467,8 +443,10 @@ private:
         // number of segments.
         VolumeInputSegmentList mInputSegmentLists[mMaxPixelSamples];
 
-        // Which subpixel mask bit does the subpixel overlap?
-        uint64_t mMaskBits[mMaxPixelSamples];
+        // The depth at which each pixel sample's ray ended at a surface it did not pass
+        // through, or FLT_MAX, see setVolumeRayEnd().  Only the ray's own surfaces block
+        // it: the subpixel mask bits of hard surfaces are shared by rays that missed them.
+        float mEndZ[mMaxPixelSamples];
 
         // Linked list of VolumeSamples for the pixel.  Not associated with any
         // particular pixel sample as these all get merged into the VolumeOutputSegments.
@@ -484,15 +462,14 @@ private:
 
         // Merges the VolumeInputSegments and the VolumeSamples together into a
         // list of VolumeOutputSegments.  Merging/compression is applied based on the
-        // volCompressionRes.  The hard surfaces need to be considered to handle
-        // partial occlusion of VolumeOutputSegments by hard surfaces properly.
+        // volCompressionRes.  Pixel samples whose rays ended at a surface are left out
+        // behind it, see mEndZ.
         // samplesPerPixel is the number of camera samples of this pass.  The stored
         // segments, from storedSamples earlier camera samples, are averaged in by
         // sample count; the caller frees them.
         VolumeOutputSegment* mergeSegments(const DeepBuffer& deepBuffer,
                                            unsigned samplesPerPixel,
                                            unsigned volCompressionRes,
-                                           const HardSurfaceSegment *hardSegments,
                                            const VolumeOutputSegment *storedSegments,
                                            unsigned storedSamples);
     };
@@ -551,8 +528,11 @@ private:
     std::vector<ChannelMerge> mChannelMerge;
     bool mHasMinMaxChannels = false;
 
-    static constexpr float sVolumeOriginTolerance = 1e-5f;
     static constexpr float sMinVolumeTtoZ = 1e-6f;
+    // A ray ending this close past the front of a volume bin, relative to the bin's
+    // length, counts as ending in front of it: rounding dominates what it sampled there,
+    // and a surface sitting on a bin boundary would otherwise leave near-zero extinction.
+    static constexpr float sMinCoveredBinFraction = 1e-3f;
 
     // total number of beauty + aov channels
     unsigned mNumChannels;
