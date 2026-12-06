@@ -473,18 +473,23 @@ rayBundleHandler(mcrt_common::ThreadLocalState *tls, unsigned numEntries,
 
                 // We may still have volume radiance to consider
                 const RayState &rs = *rayStates[i];
-                if (rs.mVolHit) {
+                // A camera ray continuing through a presence surface still owes the alpha of
+                // the volume in front of that surface, even with no volume behind it.
+                const bool frontVolumeAlpha = ray.getDepth() == 0 && rs.mPresenceFrontTransparency < 1.f;
+                if (rs.mVolHit || frontVolumeAlpha) {
                     // We passed through a volume and then hit a geometry.
                     // But there is no material assigned to the geometry, so
                     // there will be no further processing on this ray.  It will
                     // not be passed to the shade queue.
                     // We will add the radiance from the volume to the radiance
                     // queue and set the alpha based on the volume alpha.
+                    const float volumeTransparency = rs.mVolHit ? reduceTransparency(rs.mVolTalpha) : 1.f;
                     const float alpha = ray.getDepth() == 0 ?
                         rs.mPathVertex.pathPixelWeight *
-                        (1.0f - rs.mPresenceFrontTransparency * reduceTransparency(rs.mVolTalpha)) : 0.f;
+                        (1.0f - rs.mPresenceFrontTransparency * volumeTransparency) : 0.f;
+                    const scene_rdl2::math::Color volRad = rs.mVolHit ? rs.mVolRad : scene_rdl2::math::sBlack;
                     BundledRadiance rad;
-                    rad.mRadiance = RenderColor(rs.mVolRad.r, rs.mVolRad.g, rs.mVolRad.b, alpha);
+                    rad.mRadiance = RenderColor(volRad.r, volRad.g, volRad.b, alpha);
                     rad.mPathPixelWeight = rs.mPathVertex.pathPixelWeight;
                     rad.mPixel = rs.mSubpixel.mPixel;
                     rad.mSubPixelIndex = rs.mSubpixel.mSubpixelIndex;

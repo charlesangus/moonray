@@ -979,6 +979,11 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
     // joins the sum weighted by the stored unblocked sample count, and the stored radiance
     // is spread over the bins it overlaps, weighted the same way and not yet divided by
     // the transmittance at the bin front.
+    //
+    // countedZBack[ps] is the back of the last bin whose extinction counted pixel sample ps;
+    // its radiance is kept in exactly those bins, so the two never disagree about a ray
+    // that ends near a bin front.
+    std::vector<float> countedZBack(mNumPixelSamples, -FLT_MAX);
     {
         std::vector<scene_rdl2::math::Color> srcSigmaTSums(mNumPixelSamples, scene_rdl2::math::Color(0.f));
         scene_rdl2::math::Color destSigmaSum(0.f);
@@ -1016,6 +1021,7 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                         srcSigmaTSums[ps] += srcSigmaT;
                         expSum += exp(-srcSigmaTSums[ps] * deltaZ);
                         numUnblockedSamples++;
+                        countedZBack[ps] = outputSegment->mZBack;
                     }
 
                 } else {
@@ -1321,16 +1327,18 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 // Correction ratio of original transmittance and new transmittance
                 float ratio = luminance(sample->mTransmittance) / luminance(totalTransmittance);
 
-                // mNumUnblockedSamples leaves out the pixel samples whose rays ended in
-                // front of the segment, so their radiance is left out too.  A ray ending
-                // inside the segment counts for all of it, so the radiance it gathered in
-                // front of its end is stretched over the segment as its sigmaT was: a
-                // homogeneous segment emits in proportion to its alpha.
+                // mNumUnblockedSamples leaves out the pixel samples whose extinction was
+                // not counted in the segment's bins, so their radiance is left out too.
+                // Merged segments join only bins with equal unblocked counts, so a pixel
+                // sample counts for either all of a segment's bins or none of them.  A ray
+                // ending inside the segment counts for all of it, so the radiance it
+                // gathered in front of its end is stretched over the segment as its sigmaT
+                // was: a homogeneous segment emits in proportion to its alpha.
                 const int ps = sample->mPixelSample;
                 if (ps >= 0 && static_cast<unsigned>(ps) < mNumPixelSamples) {
                     const float length = outputSegment->mZBack - outputSegment->mZFront;
                     const float covered = mEndZ[ps] - outputSegment->mZFront;
-                    if (covered <= sMinCoveredBinFraction * length) {
+                    if (outputSegment->mZFront >= countedZBack[ps]) {
                         ratio = 0.f;
                     } else if (covered < length) {
                         const float sigmaT = luminance(outputSegment->mSigmaT);

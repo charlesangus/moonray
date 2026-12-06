@@ -391,6 +391,14 @@ isUnwrittenAov(float value)
 inline float minAov(float earlier, float later) { return (earlier < later) ? earlier : later; }
 inline float maxAov(float earlier, float later) { return (earlier < later) ? later : earlier; }
 
+// A presence continuation past this limit is fired so that it hits nothing, which ends the ray at
+// the surface it continues from.
+inline bool
+presenceEnds(float totalPresence, int presenceDepth, float presenceThreshold, int maxPresenceDepth)
+{
+    return totalPresence >= presenceThreshold || presenceDepth >= maxPresenceDepth;
+}
+
 inline float
 aovDelta(float value, float start)
 {
@@ -766,7 +774,13 @@ PathIntegrator::computeRadianceRecurse0(pbr::TLState *pbrTls, mcrt_common::RayDi
     // Presence handling: This will continue the current ray through the partially present geometry.
     scene_rdl2::math::Color presenceRadiance = scene_rdl2::math::sBlack;
     float presenceTransparency = 0.f;
+    // Whether the volume ray end set at this surface still stands: a presence continuation
+    // that goes on past the surface replaces it with its own.
+    bool ownsVolumeRayEnd = deepParams && !ignoreVolumes;
     if (presence < 1.f - scene_rdl2::math::sEpsilon) {
+        ownsVolumeRayEnd = ownsVolumeRayEnd &&
+            presenceEnds((1.0f - prevPv.totalPresence) * presence, prevPv.presenceDepth,
+                         mPresenceThreshold, mMaxPresenceDepth);
         presenceRadiance = computeRadiancePresence(pbrTls, ray, sp, prevPv, pv, lobe,
                                                    transparency, presenceTransparency, vt, sequenceID,
                                                    aovs, cryptomatteFlags, parentLobeLightSets,
@@ -835,12 +849,20 @@ PathIntegrator::computeRadianceRecurse0(pbr::TLState *pbrTls, mcrt_common::RayDi
             // If we have terminated, don't output anything to the deep buffer
             deepParams->mHitGeom = false;
         }
+        // A cutout records no deep sample, so it must not hide the volume behind it.
+        if (ownsVolumeRayEnd) {
+            deepParams->mDeepBuffer->clearVolumeRayEnd(pbrTls);
+        }
 
         return radiance;
     }
 
     //---------------------------------------------------------------------
     if (scene_rdl2::math::isEqual(presence, 0.f)) {
+        // A surface with no presence records no deep sample either.
+        if (ownsVolumeRayEnd) {
+            deepParams->mDeepBuffer->clearVolumeRayEnd(pbrTls);
+        }
         // Only the presence continuation ray contributes to the radiance so we can early out here.
         // We must process cutouts (early termination) before this or the cutout alpha will be incorrect.
         return radiance;
@@ -1760,7 +1782,7 @@ PathIntegrator::computeRadiancePresence(pbr::TLState *pbrTls, mcrt_common::RayDi
 
     float rayNear = rayEpsilon;
     float rayFar = ray.getOrigTfar() - ray.tfar;
-    const bool endPresence = totalPresence >= mPresenceThreshold || prevPv.presenceDepth >= mMaxPresenceDepth;
+    const bool endPresence = presenceEnds(totalPresence, prevPv.presenceDepth, mPresenceThreshold, mMaxPresenceDepth);
     if (endPresence) {
         // The cleanest way to terminate presence traversal is to make it impossible for the
         // presence continuation ray to hit any more geometry.  This means we assume empty space

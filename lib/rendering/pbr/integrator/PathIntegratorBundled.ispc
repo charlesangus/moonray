@@ -338,6 +338,35 @@ integrateBundled( const uniform PathIntegrator * uniform this,
         // Only the presence continuation ray contributes to the radiance so we can early out here.
         // We must process cutouts (early termination) before this or the cutout alpha will be incorrect.
         if (isEqual(presences[i], 0.f)) {
+            // radiance already holds the volume in front of the surface and the lights seen by
+            // the camera, which the continuation does not gather again.  The continuation carries
+            // the whole pixel weight and alpha, so this entry adds neither.
+            numRadiances += fillBundledRadiance(pbrTls,
+                                                radiances + i,
+                                                &radianceIndices[numRadiances],
+                                                rayIndices,
+                                                rayDepth,
+                                                radiance,
+                                                pv.pathPixelWeight,
+                                                0.f,
+                                                *rs);
+
+            // A camera ray's surface is not there, so it gets no deep or cryptomatte sample.
+            // Deeper rays share their camera ray's data, which must be left alone.
+            if (rayDepth == 0 && rs->mDeepDataHandle != PBR_nullHandle) {
+                uniform DeepData * varying deepData =
+                    (uniform DeepData * varying)PbrTLState_getListItem(
+                    pbrTls, rs->mDeepDataHandle, 0);
+                deepData->mHitDeep = 0;
+            }
+
+            if (rayDepth == 0 && rs->mCryptomatteDataHandle != PBR_nullHandle) {
+                uniform CryptomatteData * varying cryptomatteData =
+                    (uniform CryptomatteData * varying)PbrTLState_getListItem(
+                    pbrTls, rs->mCryptomatteDataHandle, 0);
+                cryptomatteData->mHit = 0;
+            }
+
             continue;
         }
 
