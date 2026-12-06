@@ -776,6 +776,11 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
             transmittance *= exp(-seg->mSigmaT * (seg->mZBack - seg->mZFront));
         }
     }
+    // Of the stored samples counted in the last stored segment, those that do not go on
+    // past the stored back ended at a surface inside that segment.
+    const float storedBack = stored.empty() ? -FLT_MAX : stored.back().mSegment->mZBack;
+    const unsigned storedLastCount = stored.empty() ? 0u : stored.back().mSegment->mNumUnblockedSamples;
+    const unsigned storedEnded = storedLastCount > storedContinuing ? storedLastCount - storedContinuing : 0u;
 
     // Bin boundaries: evenly spaced over this pass's segments and the stored ones, or the
     // stored boundaries when this pass has no volume segments.
@@ -801,9 +806,12 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
     }
     const unsigned newNumSegments = binZ.size() - 1;
 
-    // Stored samples that went on past the stored back still do past the new back, as
-    // vacuum.  Of this pass, the rays that missed the volume go on, and so do those
-    // ending far enough behind the new back that a bin starting there would count them.
+    // Stored samples that went on past the stored back are taken to go on past the merged
+    // back too, as vacuum.  That is approximate: one may have ended at a surface between
+    // the two backs, where a batch render blocks it.  Only their count is kept, which
+    // cannot tell such a ray from one that missed the volume or left it for good.  Of
+    // this pass, the rays that missed the volume go on, and so do those ending far enough
+    // behind the merged back that a bin starting there would count them.
     {
         const float newBack = binZ.back();
         const float lastBinLength = binZ.size() >= 2 ? newBack - binZ[binZ.size() - 2] : 0.f;
@@ -1123,6 +1131,41 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                     storedTransmittance = stored[backIdx].mTransmittanceFront * exp(-seg->mSigmaT * depth);
                 }
 
+                // In a bin holding the stored back, the stored samples that ended there
+                // sampled only the bin's front part.  Like this pass's rays ending inside a
+                // bin, their extinction over that part is stretched over the whole bin, or
+                // they are left out when they barely enter it; their stored radiance in the
+                // bin is scaled to match.
+                const bool straddlesStoredBack = storedEnded > 0 && binFront < storedBack && binBack > storedBack;
+                float endedRadianceScale = 1.f;
+                if (straddlesStoredBack) {
+                    const float straddleLength = binBack - binFront;
+                    const float straddleCovered = storedBack - binFront;
+                    storedUnblocked = storedContinuing;
+                    endedRadianceScale = 0.f;
+                    if (straddleCovered > sMinCoveredBinFraction * straddleLength) {
+                        scene_rdl2::math::Color coveredDepth(0.f);
+                        for (size_t k = storedIdx; k < stored.size(); k++) {
+                            const VolumeOutputSegment *seg = stored[k].mSegment;
+                            const float overlap = std::min(seg->mZBack, binBack) - std::max(seg->mZFront, binFront);
+                            if (overlap > 0.f) {
+                                coveredDepth += seg->mSigmaT * overlap;
+                            }
+                        }
+                        const scene_rdl2::math::Color endedTransmittance =
+                            storedTransmittance * exp(-coveredDepth * ((binBack - storedBack) / straddleCovered));
+                        storedUnblocked = storedContinuing + storedEnded;
+                        storedTransmittance = (storedTransmittance * float(storedContinuing) +
+                                               endedTransmittance * float(storedEnded)) / float(storedUnblocked);
+
+                        const float coveredOpticalDepth = luminance(coveredDepth);
+                        const float coveredAlpha = 1.f - std::exp(-coveredOpticalDepth);
+                        endedRadianceScale = coveredAlpha > 1e-6f ?
+                            (1.f - std::exp(-coveredOpticalDepth * straddleLength / straddleCovered)) / coveredAlpha :
+                            straddleLength / straddleCovered;
+                    }
+                }
+
                 const unsigned totalUnblocked = storedUnblocked + numUnblockedSamples;
                 outputSegment->mNumUnblockedSamples = totalUnblocked;
                 if (totalUnblocked > 0) {
@@ -1154,8 +1197,13 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                             luminance(exp(-seg->mSigmaT * (partBack - seg->mZFront)));
                         share = std::min(std::max(partAlpha / segmentAlpha, 0.f), 1.f);
                     }
-                    const float weight = luminance(stored[k].mTransmittanceFront) *
-                                         seg->mNumUnblockedSamples * share;
+                    float weight = luminance(stored[k].mTransmittanceFront) *
+                                   seg->mNumUnblockedSamples * share;
+                    if (straddlesStoredBack && seg->mNumUnblockedSamples > 0) {
+                        const float endedShare =
+                            std::min(float(storedEnded) / float(seg->mNumUnblockedSamples), 1.f);
+                        weight *= 1.f + endedShare * (endedRadianceScale - 1.f);
+                    }
                     for (int chan = 0; chan < deepBuffer.mNumChannels; chan++) {
                         outputSegment->mChannels[chan] += seg->mChannels[chan] * weight;
                     }
