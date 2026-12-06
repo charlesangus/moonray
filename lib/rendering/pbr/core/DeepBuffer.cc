@@ -70,6 +70,7 @@ DeepBuffer::clear()
         freeVolumeOutputSegments(mVolumeOutputSegments[i]);
         mVolumeOutputSegments[i] = nullptr;
         mVolumeSampleCounts[i] = 0;
+        mVolumeContinuingCounts[i] = 0;
     }
 
     for (unsigned i = 0; i < mNumRenderThreads; i++) {
@@ -142,6 +143,7 @@ DeepBuffer::initDeep(unsigned width, unsigned height,
 
     mVolumeOutputSegments.resize(mWidth * mHeight, nullptr);
     mVolumeSampleCounts.resize(mWidth * mHeight, 0);
+    mVolumeContinuingCounts.resize(mWidth * mHeight, 0);
 
     mVolumePixelBuffers.resize(mNumRenderThreads);
     for (unsigned i = 0; i < mNumRenderThreads; i++) {
@@ -404,15 +406,22 @@ DeepBuffer::finishPixel(unsigned threadIdx, unsigned x, unsigned y, unsigned num
 
     VolumeOutputSegment *storedSegments = mVolumeOutputSegments[idx];
     const unsigned storedSamples = mVolumeSampleCounts[idx];
+    unsigned continuingSamples = storedSamples + passSamples;
     if (vpb.mNumPixelSamples > 0 || storedSegments) {
         mVolumeOutputSegments[idx] = vpb.mergeSegments(*this,
                                                        passSamples,
                                                        mVolCompressionRes,
                                                        storedSegments,
-                                                       storedSamples);
+                                                       storedSamples,
+                                                       mVolumeContinuingCounts[idx],
+                                                       continuingSamples);
         freeVolumeOutputSegments(storedSegments);
+        if (!mVolumeOutputSegments[idx]) {
+            continuingSamples = storedSamples + passSamples;
+        }
     }
     mVolumeSampleCounts[idx] = storedSamples + passSamples;
+    mVolumeContinuingCounts[idx] = continuingSamples;
     vpb.clear();
 }
 
@@ -720,7 +729,9 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                                              unsigned samplesPerPixel,
                                              unsigned volCompressionRes,
                                              const VolumeOutputSegment *storedSegments,
-                                             unsigned storedSamples)
+                                             unsigned storedSamples,
+                                             unsigned storedContinuing,
+                                             unsigned& continuingSamples)
 {
     // Earlier passes of this pixel are in storedSegments, from storedSamples camera
     // samples.  This pass is merged on a bin grid that also spans the stored segments.
@@ -729,6 +740,7 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
     // transmittance.  Radiance is combined the same way, so the averaged list composites
     // to the sample-weighted mean of all passes.
     const bool combine = storedSegments || storedSamples > 0;
+    continuingSamples = storedSamples + samplesPerPixel;
 
     // We need to figure out how many segments the merged output segment list has.
     // Use the average segment length across all the segments in the set of
@@ -788,6 +800,23 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
         }
     }
     const unsigned newNumSegments = binZ.size() - 1;
+
+    // Stored samples that went on past the stored back still do past the new back, as
+    // vacuum.  Of this pass, the rays that missed the volume go on, and so do those
+    // ending far enough behind the new back that a bin starting there would count them.
+    {
+        const float newBack = binZ.back();
+        const float lastBinLength = binZ.size() >= 2 ? newBack - binZ[binZ.size() - 2] : 0.f;
+        continuingSamples = storedContinuing;
+        if (samplesPerPixel > mNumPixelSamples) {
+            continuingSamples += samplesPerPixel - mNumPixelSamples;
+        }
+        for (unsigned ps = 0; ps < mNumPixelSamples && ps < samplesPerPixel; ps++) {
+            if (mEndZ[ps] - newBack > sMinCoveredBinFraction * lastBinLength) {
+                continuingSamples++;
+            }
+        }
+    }
 
     // Create the merged output segment list.
     VolumeOutputSegment* firstOutputSegment = nullptr;
@@ -1064,7 +1093,10 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 const float binBack = outputSegment->mZBack;
 
                 // The stored segment holding the bin's middle gives its unblocked count;
-                // in front of the stored segments every stored sample is unblocked.
+                // in front of the stored segments every stored sample is unblocked, and
+                // behind them only those that went on past their back.  The others ended
+                // at a surface, so like this pass's rays behind their mEndZ they are
+                // blocked there, not vacuum.
                 const float binMid = 0.5f * (binFront + binBack);
                 while (storedIdx + 1 < stored.size() && stored[storedIdx].mSegment->mZBack <= binFront) {
                     storedIdx++;
@@ -1076,7 +1108,8 @@ DeepBuffer::VolumePixelBuffer::mergeSegments(const DeepBuffer& deepBuffer,
                 unsigned storedUnblocked = storedSamples;
                 scene_rdl2::math::Color storedTransmittance(1.f);
                 if (!stored.empty() && binMid >= stored.front().mSegment->mZFront) {
-                    storedUnblocked = stored[midIdx].mSegment->mNumUnblockedSamples;
+                    storedUnblocked = binMid >= stored.back().mSegment->mZBack ?
+                        storedContinuing : stored[midIdx].mSegment->mNumUnblockedSamples;
                 }
 
                 // Stored transmittance at the bin back.

@@ -397,6 +397,12 @@ private:
     // Per pixel, the number of camera samples folded into its VolumeOutputSegments.
     std::vector<unsigned> mVolumeSampleCounts;
 
+    // Per pixel, how many of those camera samples go on past the back of its
+    // VolumeOutputSegments: rays that left the volume, not rays that ended at a surface.
+    // Behind the back, later passes treat only these as seeing vacuum.  Equals
+    // mVolumeSampleCounts while the pixel has no VolumeOutputSegments.
+    std::vector<unsigned> mVolumeContinuingCounts;
+
     static void freeVolumeOutputSegments(VolumeOutputSegment *segment);
 
     // Similarly to VolumeSample, the size depends on the number of channels
@@ -466,12 +472,17 @@ private:
         // behind it, see mEndZ.
         // samplesPerPixel is the number of camera samples of this pass.  The stored
         // segments, from storedSamples earlier camera samples, are averaged in by
-        // sample count; the caller frees them.
+        // sample count; the caller frees them.  storedContinuing of the stored samples
+        // go on past the stored segments' back, see mVolumeContinuingCounts;
+        // continuingSamples returns the same count, over the stored and this pass's
+        // samples, for the returned segments.
         VolumeOutputSegment* mergeSegments(const DeepBuffer& deepBuffer,
                                            unsigned samplesPerPixel,
                                            unsigned volCompressionRes,
                                            const VolumeOutputSegment *storedSegments,
-                                           unsigned storedSamples);
+                                           unsigned storedSamples,
+                                           unsigned storedContinuing,
+                                           unsigned& continuingSamples);
     };
     std::vector<VolumePixelBuffer> mVolumePixelBuffers;  // one per thread
 
