@@ -204,24 +204,24 @@ DeepBuffer::addSample(pbr::TLState *pbrTls,
     scene_rdl2::math::Vec3f nnormal = normal;
     nnormal.safeNormalize();
 
-    // Don't need to lock in scalar mode
-    auto addSample8x8Func = pbrTls->mFs->mExecutionMode == mcrt_common::ExecutionMode::SCALAR ?
-        &DeepBuffer::addSample8x8 :
-        &DeepBuffer::addSample8x8Safe;
+    // Other threads may be adding samples to this pixel in every execution mode:
+    // the tile work queue has no barrier between passes, so a thread can start on
+    // a tile while another is still rendering an earlier pass of it.
+    tbb::mutex::scoped_lock lock(mPixelMutex[getMutexIdx(x, y)]);
 
     if (mFormat == DeepFormat::OpenEXR2_0) {
         // No sample duplication is needed.  Although we are still calling the 8x8
         // function, and an 8x8 mask is being constructed, we ignore it when we
         // output the deep file.
-        (this->*addSample8x8Func)(x, y, subpixelX, subpixelY, layer, deepIDs, t, rayZ, nnormal,
-                                  alpha, channels, numChannels, values, scale, weight);
+        addSample8x8(x, y, subpixelX, subpixelY, layer, deepIDs, t, rayZ, nnormal,
+                     alpha, channels, numChannels, values, scale, weight);
     } else {
         // If the subpixel res is less than 8, we need to duplicate samples to
         //  fill the subpixel mask.
         switch (mSubpixelRes) {
         case 8:  // 8x8, no sample duplication needed
-            (this->*addSample8x8Func)(x, y, subpixelX, subpixelY, layer, deepIDs, t, rayZ, nnormal,
-                                      alpha, channels, numChannels, values, scale, weight);
+            addSample8x8(x, y, subpixelX, subpixelY, layer, deepIDs, t, rayZ, nnormal,
+                         alpha, channels, numChannels, values, scale, weight);
         break;
         case 4:  // 4x4, duplicate samples
         {
@@ -229,8 +229,8 @@ DeepBuffer::addSample(pbr::TLState *pbrTls,
             unsigned startY = subpixelY & 0x06;
             for (int ssy = startY; ssy < startY + 2; ssy++) {
                 for (int ssx = startX; ssx < startX + 2; ssx++) {
-                    (this->*addSample8x8Func)(x, y, ssx, ssy, layer, deepIDs, t, rayZ, nnormal,
-                                     alpha, channels, numChannels, values, scale, weight);
+                    addSample8x8(x, y, ssx, ssy, layer, deepIDs, t, rayZ, nnormal,
+                                 alpha, channels, numChannels, values, scale, weight);
                 }
             }
         }
@@ -241,8 +241,8 @@ DeepBuffer::addSample(pbr::TLState *pbrTls,
             unsigned startY = subpixelY & 0x04;
             for (int ssy = startY; ssy < startY + 4; ssy++) {
                 for (int ssx = startX; ssx < startX + 4; ssx++) {
-                    (this->*addSample8x8Func)(x, y, ssx, ssy, layer, deepIDs, t, rayZ, nnormal,
-                                              alpha, channels, numChannels, values, scale, weight);
+                    addSample8x8(x, y, ssx, ssy, layer, deepIDs, t, rayZ, nnormal,
+                                 alpha, channels, numChannels, values, scale, weight);
                 }
             }
         }
@@ -250,8 +250,8 @@ DeepBuffer::addSample(pbr::TLState *pbrTls,
         case 1:  // 1x1, duplicate samples
             for (int ssy = 0; ssy < 8; ssy++) {
                 for (int ssx = 0; ssx < 8; ssx++) {
-                    (this->*addSample8x8Func)(x, y, ssx, ssy, layer, deepIDs, t, rayZ, nnormal,
-                                              alpha, channels, numChannels, values, scale, weight);
+                    addSample8x8(x, y, ssx, ssy, layer, deepIDs, t, rayZ, nnormal,
+                                 alpha, channels, numChannels, values, scale, weight);
                 }
             }
         break;
@@ -261,7 +261,7 @@ DeepBuffer::addSample(pbr::TLState *pbrTls,
     }
 }
 
-// No internal locking, suitable for scalar mode execution.
+// The caller must hold the pixel's mutex.
 void
 DeepBuffer::addSample8x8(unsigned x, unsigned y, unsigned subpixelX, unsigned subpixelY,
                          int layer,
@@ -365,23 +365,6 @@ DeepBuffer::addSample8x8(unsigned x, unsigned y, unsigned subpixelX, unsigned su
     }
     newSegment->mTotalWeight = weight;
     newSegment->mNext = nullptr;
-}
-
-// Does internal locking, suitable for vector mode execution.
-void
-DeepBuffer::addSample8x8Safe(unsigned x, unsigned y, unsigned subpixelX, unsigned subpixelY,
-                             int layer,
-                             const float *ids, float t, float rayZ,
-                             const scene_rdl2::math::Vec3f& normal, float alpha,
-                             const int *channels, int numChannels,
-                             const float *values,
-                             float scale, float weight)
-{
-    // Lock in case multiple threads want to add samples to this pixel
-    tbb::mutex::scoped_lock lock(mPixelMutex[getMutexIdx(x, y)]);
-
-    addSample8x8(x, y, subpixelX, subpixelY, layer, ids, t, rayZ, normal, alpha,
-                 channels, numChannels, values, scale, weight);
 }
 
 void

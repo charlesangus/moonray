@@ -882,10 +882,9 @@ RenderDriver::renderPixelScalarSamples(pbr::TLState *pbrTls,
     DebugSamplesRecArray *debugSamplesRecArray = film->getDebugSamplesRecArray();
 #endif // end DEBUG_SAMPLE_REC_MODE
 
-    // Loop over samples in current pixel. It is important to note that all samples within
-    // a single pass are guaranteed to be executed on the same thread. No single tile can
-    // be executed on different threads at one point in time (the TileWorkQueue ensures
-    // this), so we don't need to do any locking here.
+    // Loop over samples in current pixel. All samples within a single pass are executed on
+    // the same thread, but another thread may be rendering a different pass of the same
+    // tile at the same time, so writes to shared per-pixel state must be thread safe.
     for (unsigned isamp = startSampleIdx; isamp != endSampleIdx; ++isamp) {
 
         // This line is for supporting the pixel sample map functionality.
@@ -1113,10 +1112,9 @@ RenderDriver::renderPixelScalarSamplesFast(pbr::TLState *pbrTls,
         DebugSamplesRecArray *debugSamplesRecArray = film->getDebugSamplesRecArray();
 #endif // end DEBUG_SAMPLE_REC_MODE
 
-    // Loop over samples in current pixel. It is important to note that all samples within
-    // a single pass are guaranteed to be executed on the same thread. No single tile can
-    // be executed on different threads at one point in time (the TileWorkQueue ensures
-    // this), so we don't need to do any locking here.
+    // Loop over samples in current pixel. All samples within a single pass are executed on
+    // the same thread, but another thread may be rendering a different pass of the same
+    // tile at the same time, so writes to shared per-pixel state must be thread safe.
     for (unsigned isamp = startSampleIdx; isamp != endSampleIdx; ++isamp) {
 
         // This line is for supporting the pixel sample map functionality.

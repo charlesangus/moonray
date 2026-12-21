@@ -159,7 +159,7 @@ private:
     //  simulate a 1x1, 2x2, or 4x4 subpixel resolution.  This is the method that
     //  actually adds the (un)duplicated deep samples to the buffer.
 
-    // Lock free version, suitable for use in scalar mode.
+    // The caller must hold the pixel's mutex.
     void addSample8x8(unsigned x, unsigned y, unsigned subpixelX, unsigned subpixelY,
                       int layer,
                       const float *ids, float t, float rayZ,
@@ -167,15 +167,6 @@ private:
                       const int *channels, int numChannels,
                       const float *values,
                       float scale, float weight);
-
-    // Thread safe version suitable for use in vector mode.
-    void addSample8x8Safe(unsigned x, unsigned y, unsigned subpixelX, unsigned subpixelY,
-                          int layer,
-                          const float *ids, float t, float rayZ,
-                          const scene_rdl2::math::Vec3f& normal, float alpha,
-                          const int *channels, int numChannels,
-                          const float *values,
-                          float scale, float weight);
 
     /* Each pixel has a linked list of HardSurfaceSegments.  Pixels may be empty and
      * have no HardSurfaceSegments assigned, in which case mHardSurfaceSegments will
