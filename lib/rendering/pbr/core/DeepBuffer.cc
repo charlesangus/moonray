@@ -277,6 +277,10 @@ DeepBuffer::addSample8x8(unsigned x, unsigned y, unsigned subpixelX, unsigned su
     int idx = y * mWidth + x;
     int sidx = subpixelY * 8 + subpixelX;
 
+    // Each sample must be converted with its own ray.  The rays of a pixel diverge, so
+    // samples of a surface at a single z have different t values.
+    const float z = -t * rayZ;
+
     // Iterate over existing segments and see if we can merge in.
     HardSurfaceSegment *current = mHardSurfaceSegments[layer][idx];
     HardSurfaceSegment *prev = nullptr;
@@ -298,9 +302,9 @@ DeepBuffer::addSample8x8(unsigned x, unsigned y, unsigned subpixelX, unsigned su
         //    mZTolerance.
         if (idsMatch &&
             scene_rdl2::math::dot(normal, current->mNormal) > mCurvatureTolerance &&
-            fabs(current->mRayZ * (current->mTFirst - t)) < mZTolerance * 0.5f) {
-            if (t < current->mTFront) current->mTFront = t;
-            if (t > current->mTBack) current->mTBack = t;
+            fabs(current->mZFirst - z) < mZTolerance * 0.5f) {
+            if (z < current->mZFront) current->mZFront = z;
+            if (z > current->mZBack) current->mZBack = z;
             current->mMask |= (1ull << sidx);
             current->mAlpha += alpha * scale;
             for (int i = 0; i < numChannels; i++) {
@@ -336,10 +340,9 @@ DeepBuffer::addSample8x8(unsigned x, unsigned y, unsigned subpixelX, unsigned su
     } else { // at start of list
         mHardSurfaceSegments[layer][idx] = newSegment;
     }
-    newSegment->mTFront = t;
-    newSegment->mTBack = t;
-    newSegment->mTFirst = t;
-    newSegment->mRayZ = rayZ;
+    newSegment->mZFront = z;
+    newSegment->mZBack = z;
+    newSegment->mZFirst = z;
     for (size_t i = 0; i < mDeepIDChannels.size(); i++) {
         getID(newSegment, i) = ids[i];
     }
@@ -1544,8 +1547,8 @@ DeepBuffer::writeHardSurfaceSegments(int idx,
             OPENDCX_INTERNAL_NAMESPACE::DeepSegment ds;
             OPENDCX_INTERNAL_NAMESPACE::Pixelf dp(chanSet);
 
-            ds.Zf = -hs->mTFront * hs->mRayZ;
-            ds.Zb = -hs->mTBack * hs->mRayZ;
+            ds.Zf = hs->mZFront;
+            ds.Zb = hs->mZBack;
 
             ds.index = -1;   // unassigned
             ds.metadata.spmask = hs->mMask;
@@ -1593,10 +1596,10 @@ DeepBuffer::writeHardSurfaceSegments(int idx,
 }
 
 bool
-DeepBuffer::sortSegmentByZ(const DeepBuffer::HardSurfaceSegment *lhs,
-                           const DeepBuffer::HardSurfaceSegment *rhs)
+DeepBuffer::sortSegmentByZBack(const DeepBuffer::HardSurfaceSegment *lhs,
+                               const DeepBuffer::HardSurfaceSegment *rhs)
 {
-    return lhs->mZ < rhs->mZ;
+    return lhs->mZBack < rhs->mZBack;
 }
 
 void
@@ -1631,18 +1634,17 @@ DeepBuffer::writeHardSurfaceSegmentsNoMask(int idx,
             return;
         }
 
-        // Copy into an array and compute the Z value from the ray direction and t
+        // Copy into an array
         HardSurfaceSegment *segments[numSegments];
         hs = const_cast<HardSurfaceSegment*>(mHardSurfaceSegments[layer][idx]);
         numSegments = 0;
         while (hs) {
             segments[numSegments++] = hs;
-            hs->mZ = -hs->mTBack * hs->mRayZ;
             hs = hs->mNext;
         }
 
         // Sort segments in increasing Z order
-        std::sort(segments, segments + numSegments, sortSegmentByZ);
+        std::sort(segments, segments + numSegments, sortSegmentByZBack);
 
         // Output the sorted segments.
         // We need to keep track of the total coverage as we output the surfaces in front
@@ -1655,7 +1657,7 @@ DeepBuffer::writeHardSurfaceSegmentsNoMask(int idx,
             OPENDCX_INTERNAL_NAMESPACE::Pixelf dp(chanSet);
 
             // Set Zf = Zb for hard surfaces
-            ds.Zf = ds.Zb = hs->mZ;
+            ds.Zf = ds.Zb = hs->mZBack;
 
             ds.index = -1;   // unassigned
 

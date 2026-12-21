@@ -175,11 +175,9 @@ private:
     struct HardSurfaceSegment
     {
         HardSurfaceSegment *mNext;  // next segment in the linked list
-        float mTFirst;              // First T distance value
-        float mTFront;              // T front distance value
-        float mTBack;               // T back distance value
-        float mRayZ;                // The ray's Z component, used for converting t->z
-        float mZ;                   // Computed z value used for sorting surfaces
+        float mZFirst;              // z depth of the first sample
+        float mZFront;              // front z depth
+        float mZBack;               // back z depth
         uint64_t mMask;             // 64-bit 8x8 subpixel mask
         scene_rdl2::math::Vec3f mNormal;        // surface normal
         float mAlpha;               // alpha
@@ -195,7 +193,7 @@ private:
     // One vector<HardSurfaceSegment *> per depth layer, up to mMaxLayers
     std::vector< std::vector<HardSurfaceSegment *> > mHardSurfaceSegments;
 
-    static bool sortSegmentByZ(const HardSurfaceSegment *lhs, const HardSurfaceSegment *rhs);
+    static bool sortSegmentByZBack(const HardSurfaceSegment *lhs, const HardSurfaceSegment *rhs);
 
     size_t getHardSurfaceSegmentSize() const {
         return sizeof(HardSurfaceSegment) + (mDeepIDChannels.size() + mNumChannels) * sizeof(float);
