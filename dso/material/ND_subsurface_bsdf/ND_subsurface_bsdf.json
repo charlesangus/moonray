@@ -1,0 +1,48 @@
+{
+    "name": "ND_subsurface_bsdf",
+    "type": "Material",
+    "attributes": {
+        "attrWeight": {
+            "name": "weight",
+            "label": "weight",
+            "type": "Float",
+            "default": "1.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Weight of the subsurface, clamped to [0, 1]."
+        },
+        "attrColor": {
+            "name": "color",
+            "label": "color",
+            "type": "Rgb",
+            "default": "Rgb(0.18f, 0.18f, 0.18f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Surface albedo of the subsurface scattering."
+        },
+        "attrRadius": {
+            "name": "radius",
+            "label": "radius",
+            "type": "Rgb",
+            "default": "Rgb(1.0f, 1.0f, 1.0f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Diffuse mean free path per channel, in render-space units."
+        },
+        "attrAnisotropy": {
+            "name": "anisotropy",
+            "label": "anisotropy",
+            "type": "Float",
+            "default": "0.0f",
+            "comment": "Ignored: MoonRay's normalized diffusion profile is isotropic."
+        },
+        "attrNormal": {
+            "name": "normal",
+            "label": "normal",
+            "type": "SceneObject*",
+            "flags": "FLAGS_NONE",
+            "interface": "INTERFACE_NORMALMAP",
+            "comment": "Shading normal in render space. Unconnected uses the surface shading normal."
+        }
+    },
+    "labels": {
+        "aovDiffuse": "diffuse"
+    }
+}

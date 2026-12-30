@@ -1,0 +1,34 @@
+{
+    "name": "ND_artistic_ior",
+    "type": "Map",
+    "attributes": {
+        "attrReflectivity": {
+            "name": "reflectivity",
+            "label": "reflectivity",
+            "type": "Rgb",
+            "default": "Rgb(0.944f, 0.776f, 0.373f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Reflectance at normal incidence, clamped to [0, 0.99]."
+        },
+        "attrEdgeColor": {
+            "name": "edge_color",
+            "label": "edge_color",
+            "type": "Rgb",
+            "default": "Rgb(0.998f, 0.981f, 0.751f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Reflectance tint towards grazing angles."
+        },
+        "attrOutput": {
+            "name": "output",
+            "label": "output",
+            "type": "Int",
+            "default": "0",
+            "flags": "FLAGS_ENUMERABLE",
+            "enum": {
+                "ior": "0",
+                "extinction": "1"
+            },
+            "comment": "Which of the node's two outputs this map returns: the complex IOR's real part or its extinction."
+        }
+    }
+}

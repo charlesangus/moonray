@@ -17,6 +17,7 @@ target_sources(${objLib}
         TestClosureCombinersv.ispc
         TestClosureLeavesv.ispc
         TestClosureMicrofacetv.ispc
+        TestClosureSubsurfacev.ispc
         TestPrimitiveAttribute.ispc
 )
 
@@ -60,6 +61,7 @@ target_sources(${target}
         TestClosureCombiners.cc
         TestClosureLeaves.cc
         TestClosureMicrofacet.cc
+        TestClosureSubsurface.cc
         TestDisplace.cc
         TestEvalAttribute.cc
         TestPrimitiveAttribute.cc
@@ -138,6 +140,7 @@ endif()
 # This test needs to load certain other DSOs at runtime
 set(dsoTargets
         ND_add_bsdf
+        ND_artistic_ior
         ND_burley_diffuse_bsdf
         ND_conductor_bsdf
         ND_dielectric_bsdf
@@ -149,6 +152,7 @@ set(dsoTargets
         ND_multiply_bsdfF
         ND_oren_nayar_diffuse_bsdf
         ND_sheen_bsdf
+        ND_subsurface_bsdf
         ND_surface
         ND_translucent_bsdf
         TestLobeMaterial
