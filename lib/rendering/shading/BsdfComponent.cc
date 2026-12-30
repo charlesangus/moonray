@@ -116,6 +116,58 @@ MicrofacetIsotropicBRDF::MicrofacetIsotropicBRDF(
     mFavg = shading::averageFresnelReflectance(reflectivity, edgeTint);
 }
 
+// Schlick's average over the hemisphere, F0 + (1 - F0) / 21 ("Revisiting
+// Physically Based Shading", Kulla'17)
+static scene_rdl2::math::Color
+averageSchlickReflectance(const scene_rdl2::math::Color& color0)
+{
+    return (color0 * 20.0f + scene_rdl2::math::sWhite) * (1.0f / 21.0f);
+}
+
+MicrofacetAnisotropicBRDF::MicrofacetAnisotropicBRDF(
+        const scene_rdl2::math::Vec3f& N,
+        const scene_rdl2::math::Color& color0,
+        float roughnessU,
+        float roughnessV,
+        const scene_rdl2::math::Vec3f& shadingTangent,
+        ispc::MicrofacetDistribution microfacetDistribution,
+        ispc::MicrofacetGeometric microfacetGeometric,
+        const Iridescence* const iridescence) :
+    BsdfComponent(iridescence),
+    mN(N),
+    mEta(color0),
+    mK(scene_rdl2::math::sBlack),
+    mRoughnessU(roughnessU),
+    mRoughnessV(roughnessV),
+    mShadingTangent(shadingTangent),
+    mMicrofacetDistribution(microfacetDistribution),
+    mMicrofacetGeometric(microfacetGeometric),
+    mIsConductor(false),
+    mIsSchlick(true),
+    mFavg(averageSchlickReflectance(color0))
+{
+}
+
+MicrofacetIsotropicBRDF::MicrofacetIsotropicBRDF(
+        const scene_rdl2::math::Vec3f& N,
+        const scene_rdl2::math::Color& color0,
+        float roughness,
+        ispc::MicrofacetDistribution microfacetDistribution,
+        ispc::MicrofacetGeometric microfacetGeometric,
+        const Iridescence* const iridescence) :
+    BsdfComponent(iridescence),
+    mN(N),
+    mEta(color0),
+    mK(scene_rdl2::math::sBlack),
+    mRoughness(roughness),
+    mMicrofacetDistribution(microfacetDistribution),
+    mMicrofacetGeometric(microfacetGeometric),
+    mIsConductor(false),
+    mIsSchlick(true),
+    mFavg(averageSchlickReflectance(color0))
+{
+}
+
 MicrofacetIsotropicBSDF::MicrofacetIsotropicBSDF(
         const scene_rdl2::math::Vec3f& N,
         float eta,

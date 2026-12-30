@@ -218,6 +218,19 @@ void MicrofacetAnisotropicBRDF_init(
         const uniform MicrofacetGeometric microfacetGeometric,
         const varying Iridescence * const uniform iridescence = NULL);
 
+// Schlick initializer: a dielectric whose reflectance runs from color0 at
+// normal incidence to white at grazing
+void MicrofacetAnisotropicBRDF_init(
+        varying MicrofacetAnisotropicBRDF& brdf,
+        const varying Vec3f& N,
+        const varying Color& color0,
+        const varying float roughnessU,
+        const varying float roughnessV,
+        const varying Vec3f& shadingTangent,
+        const uniform MicrofacetDistribution microfacetDistribution,
+        const uniform MicrofacetGeometric microfacetGeometric,
+        const varying Iridescence * const uniform iridescence = NULL);
+
 // dielectric initializer
 void MicrofacetIsotropicBRDF_init(
         varying MicrofacetIsotropicBRDF& brdf,
@@ -245,6 +258,17 @@ void MicrofacetIsotropicBRDF_init(
         const varying Vec3f& N,
         const varying Color& reflectivity,
         const varying Color& edgeTint,
+        const varying float roughness,
+        const uniform MicrofacetDistribution microfacetDistribution,
+        const uniform MicrofacetGeometric microfacetGeometric,
+        const varying Iridescence * const uniform iridescence = NULL);
+
+// Schlick initializer: a dielectric whose reflectance runs from color0 at
+// normal incidence to white at grazing
+void MicrofacetIsotropicBRDF_init(
+        varying MicrofacetIsotropicBRDF& brdf,
+        const varying Vec3f& N,
+        const varying Color& color0,
         const varying float roughness,
         const uniform MicrofacetDistribution microfacetDistribution,
         const uniform MicrofacetGeometric microfacetGeometric,
@@ -726,6 +750,7 @@ struct MicrofacetAnisotropicBRDF
     varying float   mRoughnessV;
     varying Vec3f   mShadingTangent;
     uniform bool    mIsConductor;
+    uniform bool    mIsSchlick;
     uniform MicrofacetDistribution mMicrofacetDistribution;
     uniform MicrofacetGeometric mMicrofacetGeometric;
     const varying Iridescence * uniform mIridescence;
@@ -739,6 +764,7 @@ struct MicrofacetIsotropicBRDF
     varying Color   mK;
     varying float   mRoughness;
     uniform bool    mIsConductor;
+    uniform bool    mIsSchlick;
     uniform MicrofacetDistribution mMicrofacetDistribution;
     uniform MicrofacetGeometric mMicrofacetGeometric;
     const varying Iridescence * uniform mIridescence;

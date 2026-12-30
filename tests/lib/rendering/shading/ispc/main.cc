@@ -8,6 +8,7 @@
 #include "TestBsdfBuilderBranchesv.h"
 #include "TestClosureCombiners.h"
 #include "TestClosureLeaves.h"
+#include "TestClosureMicrofacet.h"
 #include "TestDisplace.h"
 #include "TestEvalAttribute.h"
 #include "TestPrimitiveAttribute.h"
@@ -40,6 +41,7 @@ main(int argc, char* argv[])
     CPPUNIT_TEST_SUITE_REGISTRATION(TestBsdfBuilderBranchesv);
     CPPUNIT_TEST_SUITE_REGISTRATION(TestClosureCombiners);
     CPPUNIT_TEST_SUITE_REGISTRATION(TestClosureLeaves);
+    CPPUNIT_TEST_SUITE_REGISTRATION(TestClosureMicrofacet);
     CPPUNIT_TEST_SUITE_REGISTRATION(TestDisplace);
     CPPUNIT_TEST_SUITE_REGISTRATION(TestEvalAttribute);
     CPPUNIT_TEST_SUITE_REGISTRATION(TestPrimitiveAttribute);

@@ -199,6 +199,28 @@ applyFresnelBehavior(varying BsdfBuilderImpl& me,
     return fresnel;
 }
 
+varying Fresnel * uniform
+applyMicrofacetBRDFFresnel(varying BsdfBuilderImpl& me,
+                           const varying Color& eta,
+                           const varying Color& k,
+                           const uniform bool isConductor,
+                           const uniform bool isSchlick,
+                           const varying float weight,
+                           varying BsdfLobe * uniform lobe)
+{
+    if (!isSchlick) {
+        return applyFresnelBehavior(me, eta, k, isConductor, weight, lobe);
+    }
+    MNRY_ASSERT(lobe);
+    varying SchlickFresnel * uniform fresnel = (varying SchlickFresnel * uniform)
+        Arena_alloc(me.mTls->mArena, sizeof(varying SchlickFresnel));
+    SchlickFresnel_init(fresnel, eta, 1.0f, 1.0f, weight);
+
+    BsdfLobe_setFresnel(lobe, (varying Fresnel * uniform) fresnel);
+
+    return (varying Fresnel * uniform) fresnel;
+}
+
 varying BsdfLobe * uniform
 handleIridescence(varying BsdfBuilderImpl& me,
                   varying BsdfLobe * uniform lobe,
@@ -1081,12 +1103,13 @@ BsdfBuilder_addMicrofacetAnisotropicBRDF(
             brdf.mRoughnessV);
 
     varying Fresnel * uniform fresnel =
-        applyFresnelBehavior(me,
-                             brdf.mEta,
-                             brdf.mK,
-                             brdf.mIsConductor,
-                             weight,
-                             lobe);
+        applyMicrofacetBRDFFresnel(me,
+                                   brdf.mEta,
+                                   brdf.mK,
+                                   brdf.mIsConductor,
+                                   brdf.mIsSchlick,
+                                   weight,
+                                   lobe);
 
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 
@@ -1165,12 +1188,13 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
     }
 
     varying Fresnel * uniform fresnel =
-        applyFresnelBehavior(me,
-                             brdf.mEta,
-                             brdf.mK,
-                             brdf.mIsConductor,
-                             weight,
-                             lobe);
+        applyMicrofacetBRDFFresnel(me,
+                                   brdf.mEta,
+                                   brdf.mK,
+                                   brdf.mIsConductor,
+                                   brdf.mIsSchlick,
+                                   weight,
+                                   lobe);
 
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 

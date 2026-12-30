@@ -203,7 +203,7 @@ SchlickFresnel_eval(const varying Fresnel * uniform fresnel,
     varying SchlickFresnel * uniform schlick =
         (varying SchlickFresnel * uniform) fresnel;
     if (schlick->mFactor == 0.f) {
-        return schlick->mSpec;
+        return schlick->mSpec * schlick->mWeight;
     }
 
     // Deal with total internal reflection if neta is > 1.0f
@@ -225,8 +225,8 @@ SchlickFresnel_eval(const varying Fresnel * uniform fresnel,
     float power = tmp * tmp;
     power = tmp * power * power;
 
-    return schlick->mSpec + schlick->mFactor *
-        (Color_ctor(1.0f, 1.0f, 1.0f) - schlick->mSpec) * power;
+    return (schlick->mSpec + schlick->mFactor *
+        (Color_ctor(1.0f, 1.0f, 1.0f) - schlick->mSpec) * power) * schlick->mWeight;
 }
 
 /// @brief Schlick Fresnel getProperty

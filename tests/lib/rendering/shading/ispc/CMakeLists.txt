@@ -16,6 +16,7 @@ target_sources(${objLib}
         TestBsdfBuilderBranchesv.ispc
         TestClosureCombinersv.ispc
         TestClosureLeavesv.ispc
+        TestClosureMicrofacetv.ispc
         TestPrimitiveAttribute.ispc
 )
 
@@ -58,6 +59,7 @@ target_sources(${target}
         TestBsdfBuilderBranchesv.cc
         TestClosureCombiners.cc
         TestClosureLeaves.cc
+        TestClosureMicrofacet.cc
         TestDisplace.cc
         TestEvalAttribute.cc
         TestPrimitiveAttribute.cc
@@ -137,6 +139,9 @@ endif()
 set(dsoTargets
         ND_add_bsdf
         ND_burley_diffuse_bsdf
+        ND_conductor_bsdf
+        ND_dielectric_bsdf
+        ND_generalized_schlick_bsdf
         ND_layer_bsdf
         ND_mix_bsdf
         ND_mix_surfaceshader

@@ -191,6 +191,7 @@ MicrofacetAnisotropicBRDF_init(
     me.mRoughnessV              = roughnessV;
     me.mShadingTangent          = shadingTangent;
     me.mIsConductor             = false;
+    me.mIsSchlick               = false;
     me.mMicrofacetDistribution  = microfacetDistribution;
     me.mMicrofacetGeometric     = microfacetGeometric;
     me.mIridescence             = iridescence;
@@ -221,6 +222,7 @@ MicrofacetAnisotropicBRDF_init(
     me.mRoughnessV              = roughnessV;
     me.mShadingTangent          = shadingTangent;
     me.mIsConductor             = true;
+    me.mIsSchlick               = false;
     me.mMicrofacetDistribution  = microfacetDistribution;
     me.mMicrofacetGeometric     = microfacetGeometric;
     me.mIridescence             = iridescence;
@@ -254,6 +256,7 @@ MicrofacetAnisotropicBRDF_init(
     me.mRoughnessV              = roughnessV;
     me.mShadingTangent          = shadingTangent;
     me.mIsConductor             = true;
+    me.mIsSchlick               = false;
     me.mMicrofacetDistribution  = microfacetDistribution;
     me.mMicrofacetGeometric     = microfacetGeometric;
     me.mIridescence             = iridescence;
@@ -278,6 +281,7 @@ MicrofacetIsotropicBRDF_init(
     me.mK                       = sBlack;
     me.mRoughness               = roughness;
     me.mIsConductor             = false;
+    me.mIsSchlick               = false;
     me.mMicrofacetDistribution  = microfacetDistribution;
     me.mMicrofacetGeometric     = microfacetGeometric;
     me.mIridescence             = iridescence;
@@ -304,9 +308,11 @@ MicrofacetIsotropicBRDF_init(
     me.mK                       = k;
     me.mRoughness               = roughness;
     me.mIsConductor             = true;
+    me.mIsSchlick               = false;
     me.mMicrofacetDistribution  = microfacetDistribution;
     me.mMicrofacetGeometric     = microfacetGeometric;
     me.mIridescence             = iridescence;
+    me.mFavg                    = sWhite;
 }
 
 // artist-friendly conductor initializer
@@ -329,6 +335,7 @@ MicrofacetIsotropicBRDF_init(
     me.mK                       = ior.mAbsorption;
     me.mRoughness               = roughness;
     me.mIsConductor             = true;
+    me.mIsSchlick               = false;
     me.mMicrofacetDistribution  = microfacetDistribution;
     me.mMicrofacetGeometric     = microfacetGeometric;
     me.mIridescence             = iridescence;
@@ -336,6 +343,64 @@ MicrofacetIsotropicBRDF_init(
     // Ref:"Revisiting Physically Based Shading", Kulla'17
     me.mFavg = averageFresnelReflectance(reflectivity, edgeTint);
 
+}
+
+// Schlick's average over the hemisphere, F0 + (1 - F0) / 21 ("Revisiting
+// Physically Based Shading", Kulla'17)
+static varying Color
+averageSchlickReflectance(const varying Color& color0)
+{
+    return (color0 * 20.0f + sWhite) * (1.0f / 21.0f);
+}
+
+// Schlick initializer
+void
+MicrofacetAnisotropicBRDF_init(
+        varying MicrofacetAnisotropicBRDF& me,
+        const varying Vec3f& N,
+        const varying Color& color0,
+        const varying float roughnessU,
+        const varying float roughnessV,
+        const varying Vec3f& shadingTangent,
+        const uniform MicrofacetDistribution microfacetDistribution,
+        const uniform MicrofacetGeometric microfacetGeometric,
+        const varying Iridescence * uniform iridescence)
+{
+    me.mN                       = N;
+    me.mEta                     = color0;
+    me.mK                       = sBlack;
+    me.mRoughnessU              = roughnessU;
+    me.mRoughnessV              = roughnessV;
+    me.mShadingTangent          = shadingTangent;
+    me.mIsConductor             = false;
+    me.mIsSchlick               = true;
+    me.mMicrofacetDistribution  = microfacetDistribution;
+    me.mMicrofacetGeometric     = microfacetGeometric;
+    me.mIridescence             = iridescence;
+    me.mFavg                    = averageSchlickReflectance(color0);
+}
+
+// Schlick initializer
+void
+MicrofacetIsotropicBRDF_init(
+        varying MicrofacetIsotropicBRDF& me,
+        const varying Vec3f& N,
+        const varying Color& color0,
+        const varying float roughness,
+        const uniform MicrofacetDistribution microfacetDistribution,
+        const uniform MicrofacetGeometric microfacetGeometric,
+        const varying Iridescence * uniform iridescence)
+{
+    me.mN                       = N;
+    me.mEta                     = color0;
+    me.mK                       = sBlack;
+    me.mRoughness               = roughness;
+    me.mIsConductor             = false;
+    me.mIsSchlick               = true;
+    me.mMicrofacetDistribution  = microfacetDistribution;
+    me.mMicrofacetGeometric     = microfacetGeometric;
+    me.mIridescence             = iridescence;
+    me.mFavg                    = averageSchlickReflectance(color0);
 }
 
 void

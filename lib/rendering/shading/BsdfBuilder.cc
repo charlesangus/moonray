@@ -267,6 +267,24 @@ public:
         return fresnel;
     }
 
+    finline Fresnel*
+    applyMicrofacetBRDFFresnel(const scene_rdl2::math::Color& eta,
+                               const scene_rdl2::math::Color& k,
+                               const bool isConductor,
+                               const bool isSchlick,
+                               const float weight,
+                               BsdfLobe * lobe)
+    {
+        if (!isSchlick) {
+            return applyFresnelBehavior(eta, k, isConductor, weight, lobe);
+        }
+        MNRY_ASSERT(lobe);
+        Fresnel * fresnel = mTls->mArena->allocWithArgs<SchlickFresnel>(eta, 1.0f);
+        fresnel->setWeight(weight);
+        lobe->setFresnel(fresnel);
+        return fresnel;
+    }
+
     finline void
     stageAttenuator(const LobeAttenuator * attenuator)
     {
@@ -1046,11 +1064,12 @@ public:
                 component.getRoughnessU(),
                 component.getRoughnessV());
 
-        Fresnel * fresnel = applyFresnelBehavior(component.getEta(),
-                                                 component.getK(),
-                                                 component.isConductor(),
-                                                 weight,
-                                                 lobe);
+        Fresnel * fresnel = applyMicrofacetBRDFFresnel(component.getEta(),
+                                                       component.getK(),
+                                                       component.isConductor(),
+                                                       component.isSchlick(),
+                                                       weight,
+                                                       lobe);
 
         lobe = handleIridescence(lobe, component.getIridescence());
 
@@ -1289,11 +1308,12 @@ public:
                     component.getFavg());
         }
 
-        Fresnel * fresnel = applyFresnelBehavior(component.getEta(),
-                                                 component.getK(),
-                                                 component.isConductor(),
-                                                 weight,
-                                                 lobe);
+        Fresnel * fresnel = applyMicrofacetBRDFFresnel(component.getEta(),
+                                                       component.getK(),
+                                                       component.isConductor(),
+                                                       component.isSchlick(),
+                                                       weight,
+                                                       lobe);
 
         lobe = handleIridescence(lobe, component.getIridescence());
 

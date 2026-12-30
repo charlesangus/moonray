@@ -1,0 +1,87 @@
+{
+    "name": "ND_conductor_bsdf",
+    "type": "Material",
+    "attributes": {
+        "attrWeight": {
+            "name": "weight",
+            "label": "weight",
+            "type": "Float",
+            "default": "1.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Weight of the lobe, clamped to [0, 1]."
+        },
+        "attrIor": {
+            "name": "ior",
+            "label": "ior",
+            "type": "Rgb",
+            "default": "Rgb(0.183f, 0.421f, 1.373f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Real part of the complex index of refraction, per channel."
+        },
+        "attrExtinction": {
+            "name": "extinction",
+            "label": "extinction",
+            "type": "Rgb",
+            "default": "Rgb(3.424f, 2.346f, 1.770f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Imaginary part of the complex index of refraction, per channel."
+        },
+        "attrRoughness": {
+            "name": "roughness",
+            "label": "roughness",
+            "type": "Vec2f",
+            "default": "Vec2f(0.05f, 0.05f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Microfacet alpha along the tangent and bitangent, clamped to [0, 1]. Equal values give an isotropic lobe."
+        },
+        "attrRetroreflective": {
+            "name": "retroreflective",
+            "label": "retroreflective",
+            "type": "Bool",
+            "default": "false",
+            "comment": "Ignored: MoonRay's microfacet lobes have no retroreflective mode."
+        },
+        "attrThinfilmThickness": {
+            "name": "thinfilm_thickness",
+            "label": "thinfilm_thickness",
+            "type": "Float",
+            "default": "0.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Ignored: thin-film iridescence is not mapped."
+        },
+        "attrThinfilmIor": {
+            "name": "thinfilm_ior",
+            "label": "thinfilm_ior",
+            "type": "Float",
+            "default": "1.5f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Ignored: thin-film iridescence is not mapped."
+        },
+        "attrNormal": {
+            "name": "normal",
+            "label": "normal",
+            "type": "SceneObject*",
+            "flags": "FLAGS_NONE",
+            "interface": "INTERFACE_NORMALMAP",
+            "comment": "Shading normal in render space. Unconnected uses the surface shading normal."
+        },
+        "attrTangent": {
+            "name": "tangent",
+            "label": "tangent",
+            "type": "Vec3f",
+            "default": "Vec3f(0.0f, 0.0f, 0.0f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Anisotropy direction in render space. Zero uses the surface dPds."
+        },
+        "attrDistribution": {
+            "name": "distribution",
+            "label": "distribution",
+            "type": "String",
+            "default": "\"ggx\"",
+            "comment": "Ignored: the lobe is always GGX, the only distribution MaterialX defines."
+        }
+    },
+    "labels": {
+        "aovSpecular": "specular"
+    }
+}

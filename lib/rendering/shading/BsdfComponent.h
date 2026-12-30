@@ -454,6 +454,18 @@ public:
             ispc::MicrofacetGeometric microfacetGeometric,
             const Iridescence* const iridescence = nullptr);
 
+    // Schlick ctor: a dielectric whose reflectance runs from color0 at
+    // normal incidence to white at grazing; color0 is kept as eta.
+    MicrofacetAnisotropicBRDF(
+            const scene_rdl2::math::Vec3f& N,
+            const scene_rdl2::math::Color& color0,
+            float roughnessU,
+            float roughnessV,
+            const scene_rdl2::math::Vec3f& shadingTangent,
+            ispc::MicrofacetDistribution microfacetDistribution,
+            ispc::MicrofacetGeometric microfacetGeometric,
+            const Iridescence* const iridescence = nullptr);
+
     ~MicrofacetAnisotropicBRDF() override {}
 
     finline const scene_rdl2::math::Vec3f&      getN()                      const { return mN; }
@@ -465,6 +477,7 @@ public:
     finline ispc::MicrofacetDistribution        getMicrofacetDistribution() const { return mMicrofacetDistribution; }
     finline ispc::MicrofacetGeometric           getMicrofacetGeometric()    const { return mMicrofacetGeometric; }
     finline bool                                isConductor()               const { return mIsConductor; }
+    finline bool                                isSchlick()                 const { return mIsSchlick; }
     finline scene_rdl2::math::Color             getFavg()                   const { return mFavg; }
 
 private:
@@ -477,6 +490,7 @@ private:
     ispc::MicrofacetDistribution                mMicrofacetDistribution;
     ispc::MicrofacetGeometric                   mMicrofacetGeometric;
     bool                                        mIsConductor;
+    bool                                        mIsSchlick = false;
     // Average Fresnel Reflectance
     // Ref:"Revisiting Physically Based Shading", Kulla'17
     scene_rdl2::math::Color                     mFavg;
@@ -530,6 +544,16 @@ public:
             ispc::MicrofacetGeometric microfacetGeometric,
             const Iridescence* const iridescence = nullptr);
 
+    // Schlick ctor: a dielectric whose reflectance runs from color0 at
+    // normal incidence to white at grazing; color0 is kept as eta.
+    MicrofacetIsotropicBRDF(
+            const scene_rdl2::math::Vec3f& N,
+            const scene_rdl2::math::Color& color0,
+            float roughness,
+            ispc::MicrofacetDistribution microfacetDistribution,
+            ispc::MicrofacetGeometric microfacetGeometric,
+            const Iridescence* const iridescence = nullptr);
+
     ~MicrofacetIsotropicBRDF() override {}
 
     finline const scene_rdl2::math::Vec3f&      getN()                      const { return mN; }
@@ -539,6 +563,7 @@ public:
     finline ispc::MicrofacetDistribution        getMicrofacetDistribution() const { return mMicrofacetDistribution; }
     finline ispc::MicrofacetGeometric           getMicrofacetGeometric()    const { return mMicrofacetGeometric; }
     finline bool                                isConductor()               const { return mIsConductor; }
+    finline bool                                isSchlick()                 const { return mIsSchlick; }
     finline scene_rdl2::math::Color             getFavg()                   const { return mFavg; }
 
 private:
@@ -549,6 +574,7 @@ private:
     ispc::MicrofacetDistribution  mMicrofacetDistribution;
     ispc::MicrofacetGeometric     mMicrofacetGeometric;
     bool                    mIsConductor;
+    bool                    mIsSchlick = false;
     // Average Fresnel Reflectance
     // Ref:"Revisiting Physically Based Shading", Kulla'17
     scene_rdl2::math::Color             mFavg;

@@ -3,6 +3,9 @@
 
 add_subdirectory(ND_add_bsdf)
 add_subdirectory(ND_burley_diffuse_bsdf)
+add_subdirectory(ND_conductor_bsdf)
+add_subdirectory(ND_dielectric_bsdf)
+add_subdirectory(ND_generalized_schlick_bsdf)
 add_subdirectory(ND_layer_bsdf)
 add_subdirectory(ND_mix_bsdf)
 add_subdirectory(ND_mix_surfaceshader)

@@ -1,0 +1,111 @@
+{
+    "name": "ND_generalized_schlick_bsdf",
+    "type": "Material",
+    "attributes": {
+        "attrWeight": {
+            "name": "weight",
+            "label": "weight",
+            "type": "Float",
+            "default": "1.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Weight of the lobe, clamped to [0, 1]."
+        },
+        "attrColor0": {
+            "name": "color0",
+            "label": "color0",
+            "type": "Rgb",
+            "default": "Rgb(1.0f, 1.0f, 1.0f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Reflectance at normal incidence. In T mode its average also sets the index of refraction."
+        },
+        "attrColor82": {
+            "name": "color82",
+            "label": "color82",
+            "type": "Rgb",
+            "default": "Rgb(1.0f, 1.0f, 1.0f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Ignored: MoonRay's Schlick Fresnel has no 82-degree tint."
+        },
+        "attrColor90": {
+            "name": "color90",
+            "label": "color90",
+            "type": "Rgb",
+            "default": "Rgb(1.0f, 1.0f, 1.0f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Ignored: grazing reflectance is always white."
+        },
+        "attrExponent": {
+            "name": "exponent",
+            "label": "exponent",
+            "type": "Float",
+            "default": "5.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Ignored: the Schlick exponent is always 5."
+        },
+        "attrRoughness": {
+            "name": "roughness",
+            "label": "roughness",
+            "type": "Vec2f",
+            "default": "Vec2f(0.05f, 0.05f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Microfacet alpha along the tangent and bitangent, clamped to [0, 1]. Equal values give an isotropic lobe."
+        },
+        "attrRetroreflective": {
+            "name": "retroreflective",
+            "label": "retroreflective",
+            "type": "Bool",
+            "default": "false",
+            "comment": "Ignored: MoonRay's microfacet lobes have no retroreflective mode."
+        },
+        "attrThinfilmThickness": {
+            "name": "thinfilm_thickness",
+            "label": "thinfilm_thickness",
+            "type": "Float",
+            "default": "0.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Ignored: thin-film iridescence is not mapped."
+        },
+        "attrThinfilmIor": {
+            "name": "thinfilm_ior",
+            "label": "thinfilm_ior",
+            "type": "Float",
+            "default": "1.5f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Ignored: thin-film iridescence is not mapped."
+        },
+        "attrNormal": {
+            "name": "normal",
+            "label": "normal",
+            "type": "SceneObject*",
+            "flags": "FLAGS_NONE",
+            "interface": "INTERFACE_NORMALMAP",
+            "comment": "Shading normal in render space. Unconnected uses the surface shading normal."
+        },
+        "attrTangent": {
+            "name": "tangent",
+            "label": "tangent",
+            "type": "Vec3f",
+            "default": "Vec3f(0.0f, 0.0f, 0.0f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Anisotropy direction in render space. Zero uses the surface dPds."
+        },
+        "attrDistribution": {
+            "name": "distribution",
+            "label": "distribution",
+            "type": "String",
+            "default": "\"ggx\"",
+            "comment": "Ignored: the lobe is always GGX, the only distribution MaterialX defines."
+        },
+        "attrScatterMode": {
+            "name": "scatter_mode",
+            "label": "scatter_mode",
+            "type": "String",
+            "default": "\"R\"",
+            "comment": "R reflects, T transmits, RT does both. Any other value reflects."
+        }
+    },
+    "labels": {
+        "aovSpecular": "specular",
+        "aovSpecularTransmission": "specular transmission"
+    }
+}
