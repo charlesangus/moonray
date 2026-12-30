@@ -26,6 +26,8 @@ ISPC_UTIL_EXPORT_STRUCT_TO_HEADER(OneMinusRoughFresnel);
 #pragma ignore warning(all)
 ISPC_UTIL_EXPORT_STRUCT_TO_HEADER(MultipleTransmissionFresnel);
 #pragma ignore warning(all)
+ISPC_UTIL_EXPORT_STRUCT_TO_HEADER(BranchMixFresnel);
+#pragma ignore warning(all)
 ISPC_UTIL_EXPORT_ENUM_TO_HEADER(FresnelType);
 
 

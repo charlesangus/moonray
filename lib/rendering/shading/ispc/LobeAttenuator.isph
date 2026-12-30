@@ -57,6 +57,14 @@ void SimpleAttenuator_init(
         const varying float roughness,
         const varying Fresnel * uniform fresnel);
 
+// Stands in for all the attenuators added inside a group of branches,
+// with one normal for the whole group
+typedef LobeAttenuator BranchMixAttenuator;
+void BranchMixAttenuator_init(
+        varying BranchMixAttenuator * uniform attenuator,
+        const varying Vec3f& N,
+        const varying Fresnel * uniform fresnel);
+
 // For lobes following hair lobes that have Fresnel behavior
 typedef LobeAttenuator HairAttenuator;
 void HairAttenuator_init(

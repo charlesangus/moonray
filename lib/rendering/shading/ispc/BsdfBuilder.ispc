@@ -25,6 +25,7 @@
 #include "bsdf/hair/BsdfHairDiffuse.isph"
 #include "bsdf/hair/BsdfHairOneSampler.isph"
 #include "bsdf/hair/HairUtil.isph"
+#include "bsdf/under/BsdfUnder.isph"
 #include "bsdf/BsdfStochasticFlakes.isph"
 #include "bssrdf/Dipole.isph"
 #include "bssrdf/NormalizedDiffusion.isph"
@@ -42,6 +43,9 @@
 // supported in Moonray. Keep in sync w/ scalar BsdfBuilder
 #define BSDF_BUILDER_MAX_ATTENUATORS 16
 
+// Keep in sync w/ scalar BsdfBuilder
+#define BSDF_BUILDER_MAX_BRANCH_DEPTH 16
+
 #pragma ignore warning(all)
 ISPC_UTIL_EXPORT_STRUCT_TO_HEADER(BsdfBuilder);
 ISPC_UTIL_EXPORT_ENUM_TO_HEADER(BsdfBuilderBehavior);
@@ -50,6 +54,26 @@ ISPC_UTIL_EXPORT_ENUM_TO_HEADER(BsdfBuilderBehavior);
 // but glints benefit from lower roughness
 static const uniform float sHairRoughnessMin = 0.01f;
 static const uniform float sHairGlintRoughnessMin = 0.001f;
+
+struct BranchFrame
+{
+    varying Color mParentWeight;
+    varying Color mWeight;
+    varying BranchMixFresnel * uniform mFresnel;
+    varying Vec3f mN;
+    uniform uint32_t mActiveAttenuatorCount;
+    uniform uint32_t mStagedAttenuatorCount;
+    varying float mTransmittance;
+    varying float mWeightAccum;
+    uniform bool mInAdjacentBlock;
+    // Not varying bool: those pack at 8-byte offsets, and under
+    // --opt=force-aligned-memory LLVM merges neighbouring stores into an
+    // aligned vector store that faults on the misaligned member.
+    varying int mParentHidden;
+    varying int mHidden;
+    varying int mHasN;
+    varying int mHasTerm;
+};
 
 struct BsdfBuilderImpl
 {
@@ -71,6 +95,12 @@ struct BsdfBuilderImpl
     uniform bool mInAdjacentBlock;
 
     const uniform SceneObject * uniform  mObjPtr;
+
+    varying BranchFrame * uniform mBranchFrames;
+    uniform int mBranchDepth;
+    uniform int mBranchOverflow;
+    varying Color mBranchWeight;
+    varying int mBranchHidden;
 };
 
 void
@@ -100,6 +130,11 @@ BsdfBuilderImpl_init(
     me.mIsThinGeo = false;
     me.mPreventLightCulling = false;
     me.mInAdjacentBlock = false;
+    me.mBranchFrames = NULL;
+    me.mBranchDepth = 0;
+    me.mBranchOverflow = 0;
+    me.mBranchWeight = sWhite;
+    me.mBranchHidden = false;
 }
 
 varying float
@@ -272,6 +307,221 @@ testLobeLimitExceeded(varying BsdfBuilderImpl& me)
     }
 }
 
+inline uniform bool
+testBssrdfLimitExceeded(varying BsdfBuilderImpl& me)
+{
+    if (me.mBsdf->mNumBssrdfs >= BSDF_MAX_LOBE) {
+        const uniform int * uniform ptr = (const uniform int * uniform)
+            (((const uniform int8 * uniform) me.mObjPtr) +
+             SHADER_EXCEEDED_MAX_LOBES_LOG_EVENT);
+        logEvent(me.mObjPtr, *ptr);
+        return true;
+    }
+    return false;
+}
+
+// The limit check at the start of an add leaves room for one lobe, and
+// the reflection plus transmission adds can add two.
+inline void
+addLobeWithinLimit(varying BsdfBuilderImpl& me,
+                   varying BsdfLobe * uniform lobe)
+{
+    if (testLobeLimitExceeded(me)) { return; }
+    Bsdf_addLobe(me.mBsdf, lobe);
+}
+
+inline varying bool
+inHiddenBranch(const varying BsdfBuilderImpl& me)
+{
+    return me.mBranchHidden != 0;
+}
+
+// Each hit has one volume subsurface slot, and a BSSRDF disables the
+// random walk, so a branch cannot add a second one without dropping the
+// energy of the first. The slot is shared by all lanes, so a random walk
+// on any lane takes it from every lane.
+inline varying bool
+branchSubsurfaceConflicts(const varying BsdfBuilderImpl& me,
+                          const uniform bool isRandomWalk)
+{
+    if (me.mBranchDepth == 0) { return false; }
+    const varying VolumeSubsurface * uniform vs = me.mBsdf->mVolumeSubsurface;
+    if (!isRandomWalk) { return isActive(vs); }
+    if (vs != NULL) { return true; }
+    varying bool hasBssrdf = false;
+    for (uniform int i = 0; i < me.mBsdf->mNumBssrdfs; ++i) {
+        hasBssrdf = hasBssrdf || isActive(me.mBsdf->mBssrdfs[i]);
+    }
+    return hasBssrdf;
+}
+
+struct BranchAddMark
+{
+    uniform int mLobeCount;
+    uniform int mBssrdfCount;
+    const varying VolumeSubsurface * uniform mVolumeSubsurface;
+};
+
+inline uniform BranchAddMark
+markAdd(const varying BsdfBuilderImpl& me)
+{
+    uniform BranchAddMark mark;
+    mark.mLobeCount = me.mBsdf->mNumLobes;
+    mark.mBssrdfCount = me.mBsdf->mNumBssrdfs;
+    mark.mVolumeSubsurface = me.mBsdf->mVolumeSubsurface;
+    return mark;
+}
+
+// An under lobe ignores its own scale on the lanes it does not attenuate,
+// so on those lanes the weight goes to the lobe it wraps.
+void
+scaleBranchLobe(varying BsdfLobe * uniform lobe,
+                const varying Color& weight)
+{
+    varying BsdfLobe * uniform current = lobe;
+    varying bool pending = true;
+    while (true) {
+        const uniform int name = current->mName;
+        if (name != BSDF_LOBE_UNDER && name != BSDF_LOBE_UNDER_CLEARCOAT) {
+            if (pending) {
+                BsdfLobe_setScale(current, BsdfLobe_getScale(current) * weight);
+            }
+            return;
+        }
+        const varying UnderBsdfLobe * uniform under =
+            (const varying UnderBsdfLobe * uniform) current;
+        const varying bool attenuates = isActive(under->mFresnel) &&
+                                        isLaneActive(under->mUnderLobeMask);
+        if (pending && attenuates) {
+            BsdfLobe_setScale(current, BsdfLobe_getScale(current) * weight);
+            pending = false;
+        }
+        if (!any(pending)) { return; }
+        current = (varying BsdfLobe * uniform) under->mUnder;
+    }
+}
+
+void
+applyBranchWeight(varying BsdfBuilderImpl& me,
+                  const uniform BranchAddMark& mark)
+{
+    if (me.mBranchDepth == 0) { return; }
+    for (uniform int i = mark.mLobeCount; i < me.mBsdf->mNumLobes; ++i) {
+        scaleBranchLobe(me.mBsdf->mLobes[i], me.mBranchWeight);
+    }
+    for (uniform int i = mark.mBssrdfCount; i < me.mBsdf->mNumBssrdfs; ++i) {
+        varying Bssrdf * uniform bssrdf = me.mBsdf->mBssrdfs[i];
+        Bssrdf_setScale(bssrdf, Bssrdf_getScale(bssrdf) * me.mBranchWeight);
+    }
+    varying VolumeSubsurface * uniform vs = me.mBsdf->mVolumeSubsurface;
+    if (vs != NULL && (const varying VolumeSubsurface * uniform) vs != mark.mVolumeSubsurface) {
+        vs->mScale = vs->mScale * me.mBranchWeight;
+    }
+}
+
+void
+restoreBranchStart(varying BsdfBuilderImpl& me,
+                   const varying BranchFrame * uniform frame)
+{
+    me.mCurrentTransmittance = frame->mTransmittance;
+    me.mWeightAccum = frame->mWeightAccum;
+    me.mActiveAttenuatorCount = frame->mActiveAttenuatorCount;
+    me.mStagedAttenuatorCount = frame->mStagedAttenuatorCount;
+    me.mInAdjacentBlock = frame->mInAdjacentBlock;
+}
+
+varying bool
+openBranch(varying BsdfBuilderImpl& me,
+           varying BranchFrame * uniform frame,
+           const varying Color& weight)
+{
+    frame->mWeight = Color_ctor(max(weight.r, 0.f),
+                                max(weight.g, 0.f),
+                                max(weight.b, 0.f));
+    const varying float maxWeight = max(frame->mWeight.r,
+                                        max(frame->mWeight.g, frame->mWeight.b));
+    frame->mHidden = frame->mParentHidden || maxWeight < sEpsilon;
+
+    restoreBranchStart(me, frame);
+    me.mBranchWeight = frame->mParentWeight * frame->mWeight;
+    me.mBranchHidden = frame->mHidden;
+    return me.mBranchHidden == 0;
+}
+
+// True on the lanes where an attenuator added since the branch opened
+// has a OneMinus* Fresnel; the term weight is kept on those lanes only.
+varying bool
+branchAttenuatesLane(const varying BsdfBuilderImpl& me,
+                     const varying BranchFrame * uniform frame)
+{
+    varying bool result = false;
+    for (uniform uint32_t i = frame->mActiveAttenuatorCount; i < me.mActiveAttenuatorCount; ++i) {
+        const varying LobeAttenuator * uniform attenuator = me.mActiveAttenuators[i];
+        result = result || (isActive(attenuator) && isActive(attenuator->mOneMinusFresnel));
+    }
+    for (uniform uint32_t i = frame->mStagedAttenuatorCount; i < me.mStagedAttenuatorCount; ++i) {
+        const varying LobeAttenuator * uniform attenuator = me.mStagedAttenuators[i];
+        result = result || (isActive(attenuator) && isActive(attenuator->mOneMinusFresnel));
+    }
+    return result;
+}
+
+void
+addBranchAttenuators(varying BranchFrame * uniform frame,
+                     const varying LobeAttenuator * uniform * uniform attenuators,
+                     const uniform uint32_t first,
+                     const uniform uint32_t last)
+{
+    for (uniform uint32_t i = first; i < last; ++i) {
+        const varying LobeAttenuator * uniform attenuator = attenuators[i];
+        const varying Fresnel * uniform oneMinusFresnel = attenuator->mOneMinusFresnel;
+        if (oneMinusFresnel == NULL) { continue; }
+        BranchMixFresnel_addToTerm(frame->mFresnel, oneMinusFresnel);
+        if (isActive(attenuator) && isActive(oneMinusFresnel) && !frame->mHasN) {
+            frame->mN = attenuator->mNormal;
+            frame->mHasN = true;
+        }
+    }
+}
+
+void
+closeBranch(varying BsdfBuilderImpl& me,
+            varying BranchFrame * uniform frame)
+{
+    cif (frame->mHidden) { return; }
+
+    // Adjacent lobes in the branch have not been folded into the
+    // transmittance yet.
+    const varying float pending = 1.f - (me.mWeightAccum - frame->mWeightAccum);
+    const varying float transmittance = me.mCurrentTransmittance * pending;
+    const varying float s = frame->mTransmittance > 0.f ?
+        max(transmittance / frame->mTransmittance, 0.f) : 0.f;
+
+    varying BranchMixFresnel * uniform fresnel = frame->mFresnel;
+    BranchMixFresnel_addConstant(fresnel, sBlack - frame->mWeight);
+
+    cif (s <= 0.f) { return; }
+
+    const varying Color weight = frame->mWeight * s;
+    const varying bool attenuates = branchAttenuatesLane(me, frame);
+    uniform bool started = false;
+    if (any(attenuates)) {
+        started = BranchMixFresnel_startTerm(fresnel, attenuates ? weight : sBlack);
+    }
+    if (!started || !attenuates) {
+        BranchMixFresnel_addConstant(fresnel, weight);
+    }
+    if (!started) { return; }
+
+    if (attenuates) {
+        frame->mHasTerm = true;
+    }
+    addBranchAttenuators(frame, me.mActiveAttenuators,
+                         frame->mActiveAttenuatorCount, me.mActiveAttenuatorCount);
+    addBranchAttenuators(frame, me.mStagedAttenuators,
+                         frame->mStagedAttenuatorCount, me.mStagedAttenuatorCount);
+}
+
 varying BsdfLobe * uniform
 placeUnderPreviousLobes(varying BsdfBuilderImpl& me,
                         varying BsdfLobe * uniform lobe)
@@ -344,7 +594,10 @@ BsdfBuilder_addMicrofacetAnisotropicClearcoat(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     // Adapt normal to prevent reflection ray from self-intersecting this geometry
     const varying Vec3f adaptedNormal =
@@ -398,6 +651,7 @@ BsdfBuilder_addMicrofacetAnisotropicClearcoat(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -413,7 +667,10 @@ BsdfBuilder_addMicrofacetIsotropicClearcoat(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     // Adapt normal to prevent reflection ray from self-intersecting this geometry
     const varying Vec3f adaptedNormal =
@@ -475,6 +732,7 @@ BsdfBuilder_addMicrofacetIsotropicClearcoat(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -490,7 +748,10 @@ BsdfBuilder_addMirrorClearcoat(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     // Adapt normal to prevent reflection ray from self-intersecting this geometry
     const varying Vec3f adaptedNormal =
@@ -538,6 +799,7 @@ BsdfBuilder_addMirrorClearcoat(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -553,7 +815,10 @@ BsdfBuilder_addMirrorBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     // Adapt normal to prevent reflection ray from self-intersecting this geometry
     const varying Vec3f adaptedNormal =
@@ -602,6 +867,7 @@ BsdfBuilder_addMirrorBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -617,7 +883,10 @@ BsdfBuilder_addMirrorBTDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying ShaderIor ior;
     ShaderIor_init(*(me.mState), btdf.mEta, &ior, me.mIsThinGeo);
@@ -651,6 +920,7 @@ BsdfBuilder_addMirrorBTDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -667,7 +937,10 @@ BsdfBuilder_addMirrorBSDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     const varying float reflWeight  = weight * bsdf.mReflectionWeight;
     const varying float transWeight = weight * bsdf.mTransmissionWeight;
@@ -763,15 +1036,16 @@ BsdfBuilder_addMirrorBSDF(
     if (refl) {
         BsdfLobe_setLabel(refl, reflectionLabel);
         BsdfLobe_setLightSet(refl, (uniform intptr_t)lightSet);
-        Bsdf_addLobe(me.mBsdf, refl);
+        addLobeWithinLimit(me, refl);
     }
 
     if (trans) {
         BsdfLobe_setLabel(trans, transmissionLabel);
         BsdfLobe_setLightSet(trans, (uniform intptr_t)lightSet);
-        Bsdf_addLobe(me.mBsdf, trans);
+        addLobeWithinLimit(me, trans);
     }
 
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -787,7 +1061,10 @@ BsdfBuilder_addMicrofacetAnisotropicBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     // Adapt normal to prevent reflection ray from self-intersecting this geometry
     const varying Vec3f adaptedNormal =
@@ -842,6 +1119,7 @@ BsdfBuilder_addMicrofacetAnisotropicBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -857,7 +1135,10 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     // Adapt normal to prevent reflection ray from self-intersecting this geometry
     const varying Vec3f adaptedNormal =
@@ -922,6 +1203,7 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -937,7 +1219,10 @@ BsdfBuilder_addMicrofacetAnisotropicBTDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying ShaderIor ior;
     ShaderIor_init(*(me.mState), btdf.mEta, &ior, me.mIsThinGeo);
@@ -979,6 +1264,7 @@ BsdfBuilder_addMicrofacetAnisotropicBTDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -994,7 +1280,10 @@ BsdfBuilder_addMicrofacetIsotropicBTDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying ShaderIor ior;
     ShaderIor_init(*(me.mState), btdf.mEta, &ior, me.mIsThinGeo);
@@ -1035,6 +1324,7 @@ BsdfBuilder_addMicrofacetIsotropicBTDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1051,7 +1341,10 @@ BsdfBuilder_addMicrofacetAnisotropicBSDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     const varying float reflWeight  = weight * bsdf.mReflectionWeight;
     const varying float transWeight = weight * bsdf.mTransmissionWeight;
@@ -1179,15 +1472,16 @@ BsdfBuilder_addMicrofacetAnisotropicBSDF(
     if (refl) {
         BsdfLobe_setLabel(refl, reflectionLabel);
         BsdfLobe_setLightSet(refl, (uniform intptr_t)lightSet);
-        Bsdf_addLobe(me.mBsdf, refl);
+        addLobeWithinLimit(me, refl);
     }
 
     if (trans) {
         BsdfLobe_setLabel(trans, transmissionLabel);
         BsdfLobe_setLightSet(trans, (uniform intptr_t)lightSet);
-        Bsdf_addLobe(me.mBsdf, trans);
+        addLobeWithinLimit(me, trans);
     }
 
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1204,7 +1498,10 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     const varying float reflWeight  = weight * bsdf.mReflectionWeight;
     const varying float transWeight = weight * bsdf.mTransmissionWeight;
@@ -1360,15 +1657,16 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
     if (refl) {
         BsdfLobe_setLabel(refl, reflectionLabel);
         BsdfLobe_setLightSet(refl, (uniform intptr_t)lightSet);
-        Bsdf_addLobe(me.mBsdf, refl);
+        addLobeWithinLimit(me, refl);
     }
 
     if (trans) {
         BsdfLobe_setLabel(trans, transmissionLabel);
         BsdfLobe_setLightSet(trans, (uniform intptr_t)lightSet);
-        Bsdf_addLobe(me.mBsdf, trans);
+        addLobeWithinLimit(me, trans);
     }
 
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1384,7 +1682,10 @@ BsdfBuilder_addToonBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying ToonBsdfLobe));
@@ -1428,6 +1729,7 @@ BsdfBuilder_addToonBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1443,7 +1745,10 @@ BsdfBuilder_addHairToonSpecularBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     // Adapt normal to prevent reflection ray from self-intersecting this geometry
     const varying Vec3f adaptedNormal =
@@ -1505,6 +1810,7 @@ BsdfBuilder_addHairToonSpecularBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1521,7 +1827,10 @@ BsdfBuilder_addToonSpecularBRDF(
     const varying State& state = *(me.mState);
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     // It is common in practice for production to use ToonSpecularBRDF with
     // explicit normals on the geometry for highly-stylized looks, and sometimes
@@ -1608,6 +1917,7 @@ BsdfBuilder_addToonSpecularBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1623,7 +1933,10 @@ BsdfBuilder_addLambertianBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying LambertBsdfLobe));
@@ -1661,6 +1974,7 @@ BsdfBuilder_addLambertianBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1676,7 +1990,10 @@ BsdfBuilder_addLambertianBTDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying LambertBsdfLobe));
@@ -1714,6 +2031,7 @@ BsdfBuilder_addLambertianBTDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1729,7 +2047,10 @@ BsdfBuilder_addFlatDiffuseBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying FlatDiffuseBsdfLobe));
@@ -1771,6 +2092,7 @@ BsdfBuilder_addFlatDiffuseBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1786,7 +2108,10 @@ BsdfBuilder_addOrenNayarBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying OrenNayarBsdfLobe));
@@ -1825,6 +2150,7 @@ BsdfBuilder_addOrenNayarBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1840,9 +2166,11 @@ BsdfBuilder_addDipoleDiffusion(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
 
-    if (!isSubsurfaceAllowed(*me.mState)) {
+    if (!isSubsurfaceAllowed(*me.mState) ||
+        branchSubsurfaceConflicts(me, false)) {
         LambertianBRDF diffuse;
         LambertianBRDF_init(diffuse, profile.mN, profile.mAlbedo);
 
@@ -1854,6 +2182,10 @@ BsdfBuilder_addDipoleDiffusion(
                                       lightSet);
         return;
     }
+
+    if (testBssrdfLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying Bssrdf * uniform bssrdf = (varying Bssrdf * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying DipoleBssrdf));
@@ -1894,6 +2226,7 @@ BsdfBuilder_addDipoleDiffusion(
     Bssrdf_setLabel(bssrdf, label);
     Bssrdf_setLightSet(bssrdf, lightSet);
     Bsdf_addBssrdf(me.mBsdf, bssrdf);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1909,9 +2242,11 @@ BsdfBuilder_addNormalizedDiffusion(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
 
-    if (!isSubsurfaceAllowed(*me.mState)) {
+    if (!isSubsurfaceAllowed(*me.mState) ||
+        branchSubsurfaceConflicts(me, false)) {
         LambertianBRDF diffuse;
         LambertianBRDF_init(diffuse, profile.mN, profile.mAlbedo);
 
@@ -1923,6 +2258,10 @@ BsdfBuilder_addNormalizedDiffusion(
                                       lightSet);
         return;
     }
+
+    if (testBssrdfLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying Bssrdf * uniform bssrdf = (varying Bssrdf * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying NormalizedDiffusionBssrdf));
@@ -1963,6 +2302,7 @@ BsdfBuilder_addNormalizedDiffusion(
     Bssrdf_setLabel(bssrdf, label);
     Bssrdf_setLightSet(bssrdf, lightSet);
     Bsdf_addBssrdf(me.mBsdf, bssrdf);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -1978,9 +2318,11 @@ BsdfBuilder_addRandomWalkSubsurface(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
 
-    if (!isSubsurfaceAllowed(*me.mState)) {
+    if (!isSubsurfaceAllowed(*me.mState) ||
+        branchSubsurfaceConflicts(me, true)) {
         LambertianBRDF diffuse;
         LambertianBRDF_init(diffuse, sss.mN, sss.mAlbedo);
 
@@ -1992,6 +2334,8 @@ BsdfBuilder_addRandomWalkSubsurface(
                                       lightSet);
         return;
     }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying VolumeSubsurface * uniform volume = (varying VolumeSubsurface * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying VolumeSubsurface));
@@ -2032,6 +2376,7 @@ BsdfBuilder_addRandomWalkSubsurface(
     volume->mTraceSet = sss.mTraceSet;
     volume->mLabel = label;
     Bsdf_setVolumeSubsurface(me.mBsdf, volume);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2047,7 +2392,10 @@ BsdfBuilder_addFabricBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying FabricBsdfLobe));
@@ -2083,6 +2431,7 @@ BsdfBuilder_addFabricBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2098,7 +2447,10 @@ BsdfBuilder_addVelvetBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying FabricVelvetBsdfLobe));
@@ -2136,6 +2488,7 @@ BsdfBuilder_addVelvetBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2151,7 +2504,10 @@ BsdfBuilder_addEyeCausticBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying EyeCausticBsdfLobe));
@@ -2186,6 +2542,7 @@ BsdfBuilder_addEyeCausticBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2201,7 +2558,10 @@ BsdfBuilder_addHairDiffuseBSDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying HairDiffuseBsdfLobe));
@@ -2231,6 +2591,7 @@ BsdfBuilder_addHairDiffuseBSDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2246,7 +2607,10 @@ BsdfBuilder_addHairBSDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     const varying float minRoughness = getMinRoughness(me);
 
@@ -2321,6 +2685,7 @@ BsdfBuilder_addHairBSDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2336,7 +2701,10 @@ BsdfBuilder_addHairRBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying HairBsdfLobe));
@@ -2381,6 +2749,7 @@ BsdfBuilder_addHairRBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2396,7 +2765,10 @@ BsdfBuilder_addHairTRTBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     const varying Color hairSigmaA =
             HairUtil_computeAbsorptionCoefficients(brdf.mHairColor,
@@ -2444,6 +2816,7 @@ BsdfBuilder_addHairTRTBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2459,7 +2832,10 @@ BsdfBuilder_addHairTTBTDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     const varying Color hairSigmaA =
             HairUtil_computeAbsorptionCoefficients(btdf.mHairColor,
@@ -2505,6 +2881,7 @@ BsdfBuilder_addHairTTBTDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2520,7 +2897,10 @@ BsdfBuilder_addHairTRRTBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     const varying Color hairSigmaA =
             HairUtil_computeAbsorptionCoefficients(brdf.mHairColor,
@@ -2562,6 +2942,7 @@ BsdfBuilder_addHairTRRTBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2577,7 +2958,10 @@ BsdfBuilder_addGlitterFlakeBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying GlitterGGXCookTorranceBsdfLobe));
@@ -2622,6 +3006,7 @@ BsdfBuilder_addGlitterFlakeBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2637,7 +3022,10 @@ BsdfBuilder_addStochasticFlakesBRDF(
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     cif (!testForVisibility(me, weight, combineBehavior)) { return; }
+    cif (inHiddenBranch(me)) { return; }
     cif (testLobeLimitExceeded(me)) { return; }
+
+    const uniform BranchAddMark mark = markAdd(me);
 
     varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
         Arena_alloc(me.mTls->mArena, sizeof(varying StochasticFlakesBsdfLobe));
@@ -2670,6 +3058,7 @@ BsdfBuilder_addStochasticFlakesBRDF(
     BsdfLobe_setLabel(lobe, label);
     BsdfLobe_setLightSet(lobe, (uniform intptr_t)lightSet);
     Bsdf_addLobe(me.mBsdf, lobe);
+    applyBranchWeight(me, mark);
     accumulateAttenuation(me);
 }
 
@@ -2680,6 +3069,12 @@ BsdfBuilder_addEmission(
 {
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
+    if (me.mBranchDepth > 0) {
+        cif (inHiddenBranch(me)) { return; }
+        Bsdf_setSelfEmission(me.mBsdf,
+                             Bsdf_getSelfEmission(me.mBsdf) + emission * me.mBranchWeight);
+        return;
+    }
     Bsdf_setSelfEmission(me.mBsdf, Bsdf_getSelfEmission(me.mBsdf) + emission);
 }
 
@@ -2725,6 +3120,126 @@ BsdfBuilder_endAdjacentComponents(varying BsdfBuilder& builder)
 
     me.mInAdjacentBlock = false;
     accumulateAttenuation(me);
+}
+
+// ---------------------------------------------------------------------------
+
+varying bool
+BsdfBuilder_startBranch(varying BsdfBuilder& builder,
+                        const varying Color& weight)
+{
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+
+    if (me.mBranchOverflow > 0 || me.mBranchDepth >= BSDF_BUILDER_MAX_BRANCH_DEPTH) {
+        // Past the depth limit a group adds nothing, like lobes past
+        // BSDF_MAX_LOBE, so the calls stay balanced without a crash.
+        ++me.mBranchOverflow;
+        me.mBranchHidden = true;
+        return false;
+    }
+    if (me.mBranchFrames == NULL) {
+        me.mBranchFrames = (varying BranchFrame * uniform)
+            Arena_alloc(me.mTls->mArena,
+                        (uniform uint32_t) (BSDF_BUILDER_MAX_BRANCH_DEPTH * sizeof(varying BranchFrame)));
+    }
+
+    varying BranchFrame * uniform frame = me.mBranchFrames + me.mBranchDepth;
+    ++me.mBranchDepth;
+    frame->mParentWeight = me.mBranchWeight;
+    frame->mParentHidden = me.mBranchHidden;
+    frame->mTransmittance = me.mCurrentTransmittance;
+    frame->mWeightAccum = me.mWeightAccum;
+    frame->mActiveAttenuatorCount = me.mActiveAttenuatorCount;
+    frame->mStagedAttenuatorCount = me.mStagedAttenuatorCount;
+    frame->mInAdjacentBlock = me.mInAdjacentBlock;
+    frame->mFresnel = (varying BranchMixFresnel * uniform)
+        Arena_alloc(me.mTls->mArena, sizeof(varying BranchMixFresnel));
+    BranchMixFresnel_init(frame->mFresnel);
+    frame->mHasN = false;
+    frame->mHasTerm = false;
+
+    return openBranch(me, frame, weight);
+}
+
+varying bool
+BsdfBuilder_nextBranch(varying BsdfBuilder& builder,
+                       const varying Color& weight)
+{
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+
+    if (me.mBranchOverflow > 0) { return false; }
+    MNRY_ASSERT(me.mBranchDepth > 0);
+    if (me.mBranchDepth == 0) { return false; }
+
+    varying BranchFrame * uniform frame = me.mBranchFrames + (me.mBranchDepth - 1);
+    closeBranch(me, frame);
+    return openBranch(me, frame, weight);
+}
+
+void
+BsdfBuilder_endBranches(varying BsdfBuilder& builder)
+{
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+
+    if (me.mBranchOverflow > 0) {
+        --me.mBranchOverflow;
+        if (me.mBranchOverflow == 0) {
+            me.mBranchHidden = me.mBranchFrames[me.mBranchDepth - 1].mHidden;
+        }
+        return;
+    }
+    MNRY_ASSERT(me.mBranchDepth > 0);
+    if (me.mBranchDepth == 0) { return; }
+
+    varying BranchFrame * uniform frame = me.mBranchFrames + (me.mBranchDepth - 1);
+    closeBranch(me, frame);
+    restoreBranchStart(me, frame);
+    me.mBranchWeight = frame->mParentWeight;
+    me.mBranchHidden = frame->mParentHidden;
+    --me.mBranchDepth;
+
+    cif (frame->mParentHidden) { return; }
+
+    varying BranchMixFresnel * uniform fresnel = frame->mFresnel;
+    const varying Color bound = BranchMixFresnel_getUpperBound(fresnel);
+    const varying Color base = fresnel->mBase;
+    const varying bool isGrey = (base.r == base.g && base.g == base.b);
+
+    // MoonRay's scalar accounting: transmittance *= (1 - groupWeight)
+    varying float groupWeight = 0.f;
+    varying bool needsAttenuator = false;
+    if (max(bound.r, max(bound.g, bound.b)) <= 0.f) {
+        groupWeight = 1.f;
+    } else if (!frame->mHasTerm && isGrey) {
+        groupWeight = 1.f - max(base.r, 0.f);
+    } else {
+        needsAttenuator = true;
+    }
+
+    // Staging is shared by all lanes, so the attenuator and its Fresnel are
+    // masked to the lanes that need them. Elsewhere the group weight already
+    // accounts for the group, and a BSSRDF below would count it twice.
+    const uniform int stageMask = packmask(needsAttenuator) & lanemask();
+    if (stageMask != 0 && me.mStagedAttenuatorCount < (BSDF_BUILDER_MAX_ATTENUATORS - 1)) {
+        varying Vec3f N = getN(*me.mState);
+        if (frame->mHasN) {
+            N = frame->mN;
+        }
+        varying BranchMixAttenuator * uniform attenuator = (varying BranchMixAttenuator * uniform)
+            Arena_alloc(me.mTls->mArena, sizeof(varying BranchMixAttenuator));
+        BranchMixAttenuator_init(attenuator, N, (const varying Fresnel * uniform) fresnel);
+        attenuator->mMask = stageMask;
+        fresnel->mMask = stageMask;
+        stageAttenuator(me, (const varying LobeAttenuator * uniform) attenuator);
+    } else if (needsAttenuator) {
+        const varying float average = (bound.r + bound.g + bound.b) / 3.f;
+        groupWeight = 1.f - clamp(average, 0.f, 1.f);
+    }
+
+    me.mWeightAccum += groupWeight;
+    if (!me.mInAdjacentBlock) {
+        accumulateAttenuation(me);
+    }
 }
 
 // ----------------------------------------------------------------------------------

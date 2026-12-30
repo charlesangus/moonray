@@ -407,6 +407,24 @@ void BsdfBuilder_setPreventLightCulling(varying BsdfBuilder& builder,
 void BsdfBuilder_startAdjacentComponents(varying BsdfBuilder& builder);
 void BsdfBuilder_endAdjacentComponents(varying BsdfBuilder& builder);
 
+// Weighted branches let a material combine complete lobe stacks, as a
+// mix or an add of two child materials does. startBranch() opens a group
+// and its first branch, nextBranch() moves to a sibling and endBranches()
+// closes the group. Every branch starts from the layering state the group
+// started from, and its weight scales each lobe, subsurface and emission
+// it contributes. Lobes placed under the group are attenuated by
+//     1 - sum_i weight_i * (1 - transmittance_i)
+// which for weights summing to 1 is the weighted average of the branches.
+// Groups nest. The calls return false on the lanes where the branch can
+// contribute nothing, so the caller can skip shading it there. The builder
+// keeps one group stack for all lanes, so the calls of a group must run
+// under the same execution mask.
+varying bool BsdfBuilder_startBranch(varying BsdfBuilder& builder,
+                                     const varying Color& weight);
+varying bool BsdfBuilder_nextBranch(varying BsdfBuilder& builder,
+                                    const varying Color& weight);
+void BsdfBuilder_endBranches(varying BsdfBuilder& builder);
+
 // --------------------------------------------------------------
 // For internal use
 // --------------------------------------------------------------
@@ -414,11 +432,13 @@ void BsdfBuilder_show(
         varying BsdfBuilder& builder,
         const uniform Material * const uniform material);
 
+struct SceneObject;
 void BsdfBuilder_init(
         varying BsdfBuilder& builder,
         varying Bsdf& bsdf,
         uniform ShadingTLState& tls,
-        const varying State &state);
+        const varying State &state,
+        const uniform SceneObject * uniform objPtr);
 
 // Shade the material using the given BsdfBuilder. This function is typically only called from
 // inside the shade() function of some other utility material, such as from the RaySwitch material.

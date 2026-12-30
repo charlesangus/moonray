@@ -227,6 +227,18 @@ SimpleAttenuator_init(
 }
 
 void
+BranchMixAttenuator_init(
+        varying BranchMixAttenuator * uniform me,
+        const varying Vec3f& N,
+        const varying Fresnel * uniform fresnel)
+{
+    LobeAttenuator_init((varying LobeAttenuator * uniform) me, N, fresnel,
+                        (uniform intptr_t) (void*) attenuateLobeSimple,
+                        (uniform intptr_t) (void*) attenuateBssrdfSimple,
+                        (uniform intptr_t) (void*) attenuateVolumeSimple);
+}
+
+void
 HairAttenuator_init(
         varying HairAttenuator * uniform me,
         uniform Arena * uniform arena,

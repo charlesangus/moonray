@@ -34,6 +34,7 @@ ISPC_UTIL_TYPEDEF_STRUCT(OneMinusFresnel, OneMinusFresnelv);
 ISPC_UTIL_TYPEDEF_STRUCT(OneMinusVelvetFresnel, OneMinusVelvetFresnelv);
 ISPC_UTIL_TYPEDEF_STRUCT(OneMinusRoughFresnel, OneMinusRoughFresnelv);
 ISPC_UTIL_TYPEDEF_STRUCT(MultipleTransmissionFresnel, MultipleTransmissionFresnelv);
+ISPC_UTIL_TYPEDEF_STRUCT(BranchMixFresnel, BranchMixFresnelv);
 
 typedef ispc::FresnelType FresnelType;
 class Fresnel;
@@ -892,6 +893,124 @@ private:
     }
 
     MULTIPLE_TRANSMISSION_FRESNEL_MEMBERS;
+};
+
+// Transmission through a group of weighted branches, seen by the layers
+// below the group:
+//     T(c) = max(0, 1 - sum_i w_i * (1 - s_i * prod_k T_ik(c)))
+// where w_i is a branch's weight, s_i its scalar transmittance and T_ik
+// the OneMinus* Fresnels of the attenuators it added. For a mix, whose
+// weights sum to 1, this is the weighted average of the branches'
+// transmittances. Branches with no attenuators fold into the constant base.
+class BranchMixFresnel : public Fresnel
+{
+public:
+    static constexpr int sMaxTerms = 16;
+    static constexpr int sMaxFresnels = 16;
+
+    BranchMixFresnel() :
+        Fresnel(PROPERTY_NONE),
+        mBase(scene_rdl2::math::sWhite),
+        mTermCount(0),
+        mFresnelCount(0)
+    {}
+
+    BranchMixFresnel(scene_rdl2::alloc::Arena *arena,
+                     const BranchMixFresnelv *fresnelv,
+                     int lane) :
+        Fresnel(arena, (const Fresnelv *)fresnelv, lane),
+        mBase(fresnelv->mBase.r[lane], fresnelv->mBase.g[lane], fresnelv->mBase.b[lane]),
+        mTermCount(0),
+        mFresnelCount(0)
+    {
+        int f = 0;
+        for (int i = 0; i < fresnelv->mTermCount; ++i) {
+            startTerm(scene_rdl2::math::Color(fresnelv->mTermWeightR[i][lane],
+                                              fresnelv->mTermWeightG[i][lane],
+                                              fresnelv->mTermWeightB[i][lane]));
+            for (; f < fresnelv->mTermEnd[i]; ++f) {
+                const Fresnel *fresnel = createFresnel(arena,
+                    (const Fresnelv *)fresnelv->mFresnels[f], lane);
+                if (fresnel) {
+                    addToTerm(fresnel);
+                }
+            }
+        }
+    }
+
+    finline void addConstant(const scene_rdl2::math::Color& c) { mBase += c; }
+
+    finline bool startTerm(const scene_rdl2::math::Color& weight)
+    {
+        if (mTermCount >= sMaxTerms) { return false; }
+        mTermWeight[mTermCount] = weight;
+        mTermEnd[mTermCount] = mFresnelCount;
+        ++mTermCount;
+        return true;
+    }
+
+    // A Fresnel past capacity is dropped, which lets a little more light
+    // through instead of failing the shade.
+    finline void addToTerm(const Fresnel* fresnel)
+    {
+        MNRY_ASSERT(mTermCount > 0);
+        if (mFresnelCount >= sMaxFresnels) { return; }
+        mFresnels[mFresnelCount++] = fresnel;
+        mTermEnd[mTermCount - 1] = mFresnelCount;
+    }
+
+    finline int getTermCount() const { return mTermCount; }
+    finline const scene_rdl2::math::Color& getBase() const { return mBase; }
+
+    // The value T(c) takes when every attenuator transmits fully.
+    finline scene_rdl2::math::Color getUpperBound() const
+    {
+        scene_rdl2::math::Color result = mBase;
+        for (int i = 0; i < mTermCount; ++i) {
+            result += mTermWeight[i];
+        }
+        return result;
+    }
+
+    finline scene_rdl2::math::Color eval(float cosThetaI) const override
+    {
+        scene_rdl2::math::Color result = mBase;
+        int f = 0;
+        for (int i = 0; i < mTermCount; ++i) {
+            scene_rdl2::math::Color term = mTermWeight[i];
+            for (; f < mTermEnd[i]; ++f) {
+                term *= mFresnels[f]->eval(cosThetaI);
+            }
+            result += term;
+        }
+        return scene_rdl2::math::Color(scene_rdl2::math::max(result.r, 0.0f),
+                                       scene_rdl2::math::max(result.g, 0.0f),
+                                       scene_rdl2::math::max(result.b, 0.0f));
+    }
+
+    finline void getProperty(Property prop, float *dest) const override {}
+
+    void show(std::ostream& os, const std::string& indent) const override
+    {
+        os << indent << "{BranchMixFresnel}" << " " << this
+           << " base: " << mBase.r << " " << mBase.g << " " << mBase.b << "\n";
+        int f = 0;
+        for (int i = 0; i < mTermCount; ++i) {
+            os << indent << "    term weight: " << mTermWeight[i].r << " "
+               << mTermWeight[i].g << " " << mTermWeight[i].b << "\n";
+            for (; f < mTermEnd[i]; ++f) {
+                mFresnels[f]->show(os, indent + "        ");
+            }
+        }
+    }
+
+private:
+    scene_rdl2::math::Color mBase;
+    scene_rdl2::math::Color mTermWeight[sMaxTerms];
+    int mTermEnd[sMaxTerms];
+    const Fresnel* mFresnels[sMaxFresnels];
+    int mTermCount;
+    int mFresnelCount;
 };
 
 // Utility function for diffuse reflectance fresnel used in the dipole model

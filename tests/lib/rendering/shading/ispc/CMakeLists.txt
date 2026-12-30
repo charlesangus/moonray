@@ -13,6 +13,7 @@ add_library(${objLib} OBJECT)
 
 target_sources(${objLib}
     PRIVATE
+        TestBsdfBuilderBranchesv.ispc
         TestPrimitiveAttribute.ispc
 )
 
@@ -52,6 +53,7 @@ target_sources(${target}
         main.cc
         TestBase.cc
         TestBsdfBuilderBranches.cc
+        TestBsdfBuilderBranchesv.cc
         TestDisplace.cc
         TestEvalAttribute.cc
         TestPrimitiveAttribute.cc

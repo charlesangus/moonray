@@ -25,7 +25,8 @@ enum FresnelType {
     FRESNEL_TYPE_ONE_MINUS_VELVET_FRESNEL,
     FRESNEL_TYPE_CONDUCTOR_FRESNEL,
     FRESNEL_TYPE_DIELECTRIC_FRESNEL,
-    FRESNEL_TYPE_MULTIPLE_TRANSMISSION_FRESNEL
+    FRESNEL_TYPE_MULTIPLE_TRANSMISSION_FRESNEL,
+    FRESNEL_TYPE_BRANCH_MIX_FRESNEL
 };
 
 /// Fresnel properties
@@ -1051,6 +1052,160 @@ MultipleTransmissionFresnel_init(varying MultipleTransmissionFresnel * uniform f
                  useBending);
 
     fresnel->mNumFresnels = 0;
+}
+
+#define BRANCH_MIX_FRESNEL_MAX_TERMS 16
+#define BRANCH_MIX_FRESNEL_MAX_FRESNELS 16
+
+///
+/// @class BranchMixFresnel Fresnel.isph <shading/bsdf/Fresnel.isph>
+/// @brief Transmission through a group of weighted branches, seen by the
+/// layers below the group:
+///     T(c) = max(0, base + sum_i termWeight_i * prod_k T_ik(c))
+/// The terms are shared by all lanes; a lane whose branch added nothing has
+/// a zero weight for that term, and a Fresnel inactive on a lane counts as 1.
+///
+struct BranchMixFresnel
+{
+    FRESNEL_BASE;
+    varying Color mBase;
+    // One array per channel: ISPC exports an array of varying Color with a
+    // layout that does not match its memory.
+    varying float mTermWeightR[BRANCH_MIX_FRESNEL_MAX_TERMS];
+    varying float mTermWeightG[BRANCH_MIX_FRESNEL_MAX_TERMS];
+    varying float mTermWeightB[BRANCH_MIX_FRESNEL_MAX_TERMS];
+    uniform int mTermEnd[BRANCH_MIX_FRESNEL_MAX_TERMS];
+    const varying Fresnel * uniform mFresnels[BRANCH_MIX_FRESNEL_MAX_FRESNELS];
+    uniform int mTermCount;
+    uniform int mFresnelCount;
+};
+
+inline varying Color
+BranchMixFresnel_getTermWeight(const varying BranchMixFresnel * uniform me,
+                               const uniform int term)
+{
+    return Color_ctor(me->mTermWeightR[term], me->mTermWeightG[term], me->mTermWeightB[term]);
+}
+
+inline void
+BranchMixFresnel_addConstant(varying BranchMixFresnel * uniform me,
+                             const varying Color& c)
+{
+    me->mBase = me->mBase + c;
+}
+
+// Lanes outside the current mask get a zero weight for the new term.
+inline uniform bool
+BranchMixFresnel_startTerm(varying BranchMixFresnel * uniform me,
+                           const varying Color& weight)
+{
+    if (me->mTermCount >= BRANCH_MIX_FRESNEL_MAX_TERMS) { return false; }
+    const uniform int term = me->mTermCount;
+    unmasked {
+        me->mTermWeightR[term] = 0.f;
+        me->mTermWeightG[term] = 0.f;
+        me->mTermWeightB[term] = 0.f;
+    }
+    me->mTermWeightR[term] = weight.r;
+    me->mTermWeightG[term] = weight.g;
+    me->mTermWeightB[term] = weight.b;
+    me->mTermEnd[term] = me->mFresnelCount;
+    ++me->mTermCount;
+    return true;
+}
+
+// A Fresnel past capacity is dropped, which lets a little more light
+// through instead of failing the shade.
+inline void
+BranchMixFresnel_addToTerm(varying BranchMixFresnel * uniform me,
+                           const varying Fresnel * uniform fresnel)
+{
+    MNRY_ASSERT(me->mTermCount > 0);
+    if (me->mFresnelCount >= BRANCH_MIX_FRESNEL_MAX_FRESNELS) { return; }
+    me->mFresnels[me->mFresnelCount++] = fresnel;
+    me->mTermEnd[me->mTermCount - 1] = me->mFresnelCount;
+}
+
+// The value T(c) takes when every attenuator transmits fully.
+inline varying Color
+BranchMixFresnel_getUpperBound(const varying BranchMixFresnel * uniform me)
+{
+    Color result = me->mBase;
+    for (uniform int i = 0; i < me->mTermCount; ++i) {
+        result = result + BranchMixFresnel_getTermWeight(me, i);
+    }
+    return result;
+}
+
+inline varying Color
+BranchMixFresnel_eval(const varying Fresnel * uniform fresnel,
+                      varying float cosThetaI)
+{
+    const varying BranchMixFresnel * uniform me =
+        (const varying BranchMixFresnel * uniform) fresnel;
+
+    Color result = me->mBase;
+    uniform int f = 0;
+    for (uniform int i = 0; i < me->mTermCount; ++i) {
+        Color term = BranchMixFresnel_getTermWeight(me, i);
+        for (; f < me->mTermEnd[i]; ++f) {
+            const varying Fresnel * uniform child = me->mFresnels[f];
+            if (isActive(child)) {
+                term = term * Fresnel_eval(child, cosThetaI);
+            }
+        }
+        result = result + term;
+    }
+    return Color_ctor(max(result.r, 0.0f), max(result.g, 0.0f), max(result.b, 0.0f));
+}
+
+inline void
+BranchMixFresnel_getProperty(const varying Fresnel * uniform fresnel,
+                             uniform FresnelProperty prop,
+                             varying float * uniform dest)
+{
+}
+
+inline void
+BranchMixFresnel_show(const varying Fresnel * const uniform fresnel,
+                      const uniform uint8_t ntab)
+{
+    const varying BranchMixFresnel * const uniform me =
+        (const varying BranchMixFresnel * uniform) fresnel;
+
+    BsdfUtil_indent(ntab);   print("{BranchMixFresnel} % mask: %\n", me, fresnel->mMask);
+    BsdfUtil_indent(ntab+1); print("base: % % %\n",
+                                   BSDF_UTIL_EXTRACT(me->mBase.r),
+                                   BSDF_UTIL_EXTRACT(me->mBase.g),
+                                   BSDF_UTIL_EXTRACT(me->mBase.b));
+    uniform int f = 0;
+    for (uniform int i = 0; i < me->mTermCount; ++i) {
+        BsdfUtil_indent(ntab+1); print("term weight: % % %\n",
+                                       BSDF_UTIL_EXTRACT(me->mTermWeightR[i]),
+                                       BSDF_UTIL_EXTRACT(me->mTermWeightG[i]),
+                                       BSDF_UTIL_EXTRACT(me->mTermWeightB[i]));
+        for (; f < me->mTermEnd[i]; ++f) {
+            Fresnel_show(me->mFresnels[f], ntab+2);
+        }
+    }
+}
+
+inline void
+BranchMixFresnel_init(varying BranchMixFresnel * uniform fresnel)
+{
+    Fresnel_init((varying Fresnel * uniform) fresnel,
+                 FRESNEL_TYPE_BRANCH_MIX_FRESNEL,
+                 FRESNEL_PROPERTY_NONE,
+                 BranchMixFresnel_eval,
+                 BranchMixFresnel_getProperty,
+                 Fresnel_computePbrValidityDefault,
+                 BranchMixFresnel_show);
+
+    unmasked {
+        fresnel->mBase = sWhite;
+    }
+    fresnel->mTermCount = 0;
+    fresnel->mFresnelCount = 0;
 }
 
 /// @class OneMinusVelvetFresnel Fresnel.isph <rendering/shading/bsdf/Fresnel.isph>

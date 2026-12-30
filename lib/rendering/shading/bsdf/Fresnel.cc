@@ -55,6 +55,10 @@ createFresnel(scene_rdl2::alloc::Arena* arena,
             fresnel = arena->allocWithArgs<MultipleTransmissionFresnel>(arena, (const MultipleTransmissionFresnelv *)fresnelv, lane);
             break;
 
+        case ispc::FRESNEL_TYPE_BRANCH_MIX_FRESNEL:
+            fresnel = arena->allocWithArgs<BranchMixFresnel>(arena, (const BranchMixFresnelv *)fresnelv, lane);
+            break;
+
         default:
             MNRY_ASSERT(0);
         }
