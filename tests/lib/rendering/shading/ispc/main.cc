@@ -4,6 +4,7 @@
 /// @file main.cc
 
 #include "TestBase.h"
+#include "TestBsdfBuilderBranches.h"
 #include "TestDisplace.h"
 #include "TestEvalAttribute.h"
 #include "TestPrimitiveAttribute.h"
@@ -32,6 +33,7 @@ main(int argc, char* argv[])
 
     // Register shading unit tests.
     CPPUNIT_TEST_SUITE_REGISTRATION(TestBase);
+    CPPUNIT_TEST_SUITE_REGISTRATION(TestBsdfBuilderBranches);
     CPPUNIT_TEST_SUITE_REGISTRATION(TestDisplace);
     CPPUNIT_TEST_SUITE_REGISTRATION(TestEvalAttribute);
     CPPUNIT_TEST_SUITE_REGISTRATION(TestPrimitiveAttribute);

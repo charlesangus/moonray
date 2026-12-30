@@ -44,6 +44,8 @@
 // supported in Moonray
 #define BSDF_BUILDER_MAX_ATTENUATORS 16
 
+#define BSDF_BUILDER_MAX_BRANCH_DEPTH 16
+
 namespace {
 
 // Hair seems unstable below 0.01
@@ -87,7 +89,12 @@ public:
         mIsThinGeo(false),
         mPreventLightCulling(false),
         mInAdjacentBlock(false),
-        mObjPtr(objPtr)
+        mObjPtr(objPtr),
+        mBranchFrames(nullptr),
+        mBranchDepth(0),
+        mBranchOverflow(0),
+        mBranchWeight(scene_rdl2::math::sWhite),
+        mBranchHidden(false)
     {}
 
     Impl(const Impl& other) =delete;
@@ -108,7 +115,134 @@ public:
     finline void
     addEmission(const scene_rdl2::math::Color& emission)
     {
+        if (inBranch()) {
+            if (mBranchHidden) { return; }
+            mBsdf.setSelfEmission(mBsdf.getSelfEmission() + emission * mBranchWeight);
+            return;
+        }
         mBsdf.setSelfEmission(mBsdf.getSelfEmission() + emission);
+    }
+
+    struct AddMark
+    {
+        int mLobeCount;
+        int mBssrdfCount;
+        const VolumeSubsurface* mVolumeSubsurface;
+    };
+
+    finline bool inBranch() const { return mBranchDepth > 0; }
+    finline bool inHiddenBranch() const { return mBranchHidden; }
+
+    finline AddMark
+    markAdd() const
+    {
+        return AddMark { mBsdf.getLobeCount(),
+                         mBsdf.getBssrdfCount(),
+                         mBsdf.getVolumeSubsurface() };
+    }
+
+    finline void
+    applyBranchWeight(const AddMark& mark)
+    {
+        for (int i = mark.mLobeCount; i < mBsdf.getLobeCount(); ++i) {
+            BsdfLobe* lobe = mBsdf.getLobe(i);
+            lobe->setScale(lobe->getScale() * mBranchWeight);
+        }
+        for (int i = mark.mBssrdfCount; i < mBsdf.getBssrdfCount(); ++i) {
+            Bssrdf* bssrdf = mBsdf.getBssrdf(i);
+            bssrdf->setScale(bssrdf->getScale() * mBranchWeight);
+        }
+        VolumeSubsurface* vs = mBsdf.getVolumeSubsurface();
+        if (vs && vs != mark.mVolumeSubsurface) {
+            vs->setScale(vs->getScale() * mBranchWeight);
+        }
+    }
+
+    finline bool
+    startBranch(const scene_rdl2::math::Color& weight)
+    {
+        if (mBranchOverflow > 0 || mBranchDepth >= BSDF_BUILDER_MAX_BRANCH_DEPTH) {
+            // Past the depth limit a group adds nothing, like lobes past
+            // Bsdf::maxLobes, so the calls stay balanced without a crash.
+            ++mBranchOverflow;
+            mBranchHidden = true;
+            return false;
+        }
+        if (!mBranchFrames) {
+            mBranchFrames = mTls->mArena->allocArray<BranchFrame>(BSDF_BUILDER_MAX_BRANCH_DEPTH);
+        }
+
+        BranchFrame& frame = mBranchFrames[mBranchDepth++];
+        frame.mParentWeight = mBranchWeight;
+        frame.mParentHidden = mBranchHidden;
+        frame.mTransmittance = mCurrentTransmittance;
+        frame.mWeightAccum = mWeightAccum;
+        frame.mActiveAttenuatorCount = mActiveAttenuatorCount;
+        frame.mStagedAttenuatorCount = mStagedAttenuatorCount;
+        frame.mInAdjacentBlock = mInAdjacentBlock;
+        frame.mFresnel = mTls->mArena->allocWithCtor<BranchMixFresnel>();
+        frame.mHasN = false;
+
+        return openBranch(frame, weight);
+    }
+
+    finline bool
+    nextBranch(const scene_rdl2::math::Color& weight)
+    {
+        if (mBranchOverflow > 0) { return false; }
+        MNRY_ASSERT(mBranchDepth > 0);
+        if (mBranchDepth == 0) { return false; }
+
+        BranchFrame& frame = mBranchFrames[mBranchDepth - 1];
+        closeBranch(frame);
+        return openBranch(frame, weight);
+    }
+
+    finline void
+    endBranches()
+    {
+        if (mBranchOverflow > 0) {
+            --mBranchOverflow;
+            if (mBranchOverflow == 0) {
+                mBranchHidden = mBranchFrames[mBranchDepth - 1].mHidden;
+            }
+            return;
+        }
+        MNRY_ASSERT(mBranchDepth > 0);
+        if (mBranchDepth == 0) { return; }
+
+        BranchFrame& frame = mBranchFrames[mBranchDepth - 1];
+        closeBranch(frame);
+        restoreBranchStart(frame);
+        mBranchWeight = frame.mParentWeight;
+        mBranchHidden = frame.mParentHidden;
+        --mBranchDepth;
+
+        if (frame.mParentHidden) { return; }
+
+        const BranchMixFresnel& fresnel = *frame.mFresnel;
+        const scene_rdl2::math::Color bound = fresnel.getUpperBound();
+        const scene_rdl2::math::Color& base = fresnel.getBase();
+        const bool isGrey = (base.r == base.g && base.g == base.b);
+
+        // MoonRay's scalar accounting: transmittance *= (1 - groupWeight)
+        float groupWeight = 0.f;
+        if (scene_rdl2::math::max(bound.r, scene_rdl2::math::max(bound.g, bound.b)) <= 0.f) {
+            groupWeight = 1.f;
+        } else if (fresnel.getTermCount() == 0 && isGrey) {
+            groupWeight = 1.f - scene_rdl2::math::max(base.r, 0.f);
+        } else if (mStagedAttenuatorCount < (BSDF_BUILDER_MAX_ATTENUATORS - 1)) {
+            const scene_rdl2::math::Vec3f N = frame.mHasN ? frame.mN : mState.getN();
+            stageAttenuator(mTls->mArena->allocWithArgs<BranchMixAttenuator>(N, frame.mFresnel));
+        } else {
+            const float average = (bound.r + bound.g + bound.b) / 3.f;
+            groupWeight = 1.f - scene_rdl2::math::clamp(average, 0.f, 1.f);
+        }
+
+        mWeightAccum += groupWeight;
+        if (!mInAdjacentBlock) {
+            accumulateAttenuation();
+        }
     }
 
     finline void
@@ -219,6 +353,35 @@ public:
         } else {
             return false;
         }
+    }
+
+    finline bool
+    testBssrdfLimitExceeded()
+    {
+        if (mBsdf.getBssrdfCount() >= Bsdf::maxLobes) {
+            scene_rdl2::rdl2::Shader::getLogEventRegistry().log(mObjPtr,
+                                                                mObjPtr->getExceededMaxLobesLogEvent());
+            return true;
+        }
+        return false;
+    }
+
+    // Each hit has one volume subsurface slot, and a BSSRDF disables the
+    // random walk, so a branch cannot add a second one without dropping the
+    // energy of the first.
+    finline bool
+    branchSubsurfaceConflicts(bool includeBssrdfs) const
+    {
+        if (!inBranch()) { return false; }
+        return mBsdf.getVolumeSubsurface() ||
+               (includeBssrdfs && mBsdf.getBssrdfCount() > 0);
+    }
+
+    finline void
+    addLobeWithinLimit(BsdfLobe * lobe)
+    {
+        if (testLobeLimitExceeded()) { return; }
+        mBsdf.addLobe(lobe);
     }
 
     finline BsdfLobe *
@@ -699,7 +862,7 @@ public:
                  const scene_rdl2::rdl2::LightSet* lightSet)
     {
         // Switch to Lambertian diffuse if max_subsurface_per_path has been reached
-        if (!mState.isSubsurfaceAllowed()) {
+        if (!mState.isSubsurfaceAllowed() || branchSubsurfaceConflicts(false)) {
             LambertianBRDF diffuse(component.getN(),
                                    component.getAlbedo());
             addComponent(diffuse,
@@ -709,6 +872,8 @@ public:
                          lightSet);
             return;
         }
+
+        if (testBssrdfLimitExceeded()) { return; }
 
         auto bssrdf = createBSSRDF(ispc::SUBSURFACE_DIPOLE_DIFFUSION,
                                    mTls->mArena,
@@ -756,7 +921,7 @@ public:
                  const scene_rdl2::rdl2::LightSet* lightSet)
     {
         // Switch to Lambertian diffuse if max_subsurface_per_path has been reached
-        if (!mState.isSubsurfaceAllowed()) {
+        if (!mState.isSubsurfaceAllowed() || branchSubsurfaceConflicts(false)) {
             LambertianBRDF diffuse(component.getN(),
                                    component.getAlbedo());
             addComponent(diffuse,
@@ -766,6 +931,8 @@ public:
                          lightSet);
             return;
         }
+
+        if (testBssrdfLimitExceeded()) { return; }
 
         auto bssrdf = createBSSRDF(ispc::SUBSURFACE_NORMALIZED_DIFFUSION,
                                    mTls->mArena,
@@ -813,7 +980,7 @@ public:
                  const scene_rdl2::rdl2::LightSet* lightSet)
     {
         // Switch to Lambertian diffuse if max_subsurface_per_path has been reached
-        if (!mState.isSubsurfaceAllowed()) {
+        if (!mState.isSubsurfaceAllowed() || branchSubsurfaceConflicts(true)) {
             LambertianBRDF diffuse(component.getN(),
                                    component.getAlbedo());
             addComponent(diffuse,
@@ -1088,14 +1255,14 @@ public:
             refl->setScale(scale);
             refl->setLabel(reflectionLabel);
             refl->setLightSet(lightSet);
-            mBsdf.addLobe(refl);
+            addLobeWithinLimit(refl);
         }
 
         if (trans) {
             trans->setScale(scale * transWeight);
             trans->setLabel(transmissionLabel);
             trans->setLightSet(lightSet);
-            mBsdf.addLobe(trans);
+            addLobeWithinLimit(trans);
         }
     }
 
@@ -1353,13 +1520,13 @@ public:
         if (refl) {
             refl->setLabel(reflectionLabel);
             refl->setLightSet(lightSet);
-            mBsdf.addLobe(refl);
+            addLobeWithinLimit(refl);
         }
 
         if (trans) {
             trans->setLabel(transmissionLabel);
             trans->setLightSet(lightSet);
-            mBsdf.addLobe(trans);
+            addLobeWithinLimit(trans);
         }
     }
 
@@ -1549,13 +1716,13 @@ public:
         if (refl) {
             refl->setLabel(reflectionLabel);
             refl->setLightSet(lightSet);
-            mBsdf.addLobe(refl);
+            addLobeWithinLimit(refl);
         }
 
         if (trans) {
             trans->setLabel(transmissionLabel);
             trans->setLightSet(lightSet);
-            mBsdf.addLobe(trans);
+            addLobeWithinLimit(trans);
         }
     }
 
@@ -2243,6 +2410,95 @@ public:
     }
 
 private:
+    struct BranchFrame
+    {
+        scene_rdl2::math::Color mParentWeight;
+        scene_rdl2::math::Color mWeight;
+        BranchMixFresnel* mFresnel;
+        scene_rdl2::math::Vec3f mN;
+        size_t mActiveAttenuatorCount;
+        size_t mStagedAttenuatorCount;
+        float mTransmittance;
+        float mWeightAccum;
+        bool mInAdjacentBlock;
+        bool mParentHidden;
+        bool mHidden;
+        bool mHasN;
+    };
+
+    finline void
+    restoreBranchStart(const BranchFrame& frame)
+    {
+        mCurrentTransmittance = frame.mTransmittance;
+        mWeightAccum = frame.mWeightAccum;
+        mActiveAttenuatorCount = frame.mActiveAttenuatorCount;
+        mStagedAttenuatorCount = frame.mStagedAttenuatorCount;
+        mInAdjacentBlock = frame.mInAdjacentBlock;
+    }
+
+    finline bool
+    openBranch(BranchFrame& frame, const scene_rdl2::math::Color& weight)
+    {
+        frame.mWeight = scene_rdl2::math::Color(scene_rdl2::math::max(weight.r, 0.f),
+                                                scene_rdl2::math::max(weight.g, 0.f),
+                                                scene_rdl2::math::max(weight.b, 0.f));
+        const float maxWeight = scene_rdl2::math::max(frame.mWeight.r,
+                                scene_rdl2::math::max(frame.mWeight.g, frame.mWeight.b));
+        frame.mHidden = frame.mParentHidden || maxWeight < scene_rdl2::math::sEpsilon;
+
+        restoreBranchStart(frame);
+        mBranchWeight = frame.mParentWeight * frame.mWeight;
+        mBranchHidden = frame.mHidden;
+        return !mBranchHidden;
+    }
+
+    finline void
+    addBranchAttenuators(BranchFrame& frame,
+                         const LobeAttenuator* const* attenuators,
+                         size_t first,
+                         size_t last)
+    {
+        for (size_t i = first; i < last; ++i) {
+            const Fresnel* oneMinusFresnel = attenuators[i]->getOneMinusFresnel();
+            if (!oneMinusFresnel) { continue; }
+            frame.mFresnel->addToTerm(oneMinusFresnel);
+            if (!frame.mHasN) {
+                frame.mN = attenuators[i]->getN();
+                frame.mHasN = true;
+            }
+        }
+    }
+
+    finline void
+    closeBranch(BranchFrame& frame)
+    {
+        if (frame.mHidden) { return; }
+
+        // Adjacent lobes in the branch have not been folded into the
+        // transmittance yet.
+        const float pending = 1.f - (mWeightAccum - frame.mWeightAccum);
+        const float transmittance = mCurrentTransmittance * pending;
+        const float s = frame.mTransmittance > 0.f ?
+            scene_rdl2::math::max(transmittance / frame.mTransmittance, 0.f) : 0.f;
+
+        BranchMixFresnel& fresnel = *frame.mFresnel;
+        fresnel.addConstant(scene_rdl2::math::sBlack - frame.mWeight);
+
+        const bool hasAttenuators =
+            mActiveAttenuatorCount > frame.mActiveAttenuatorCount ||
+            mStagedAttenuatorCount > frame.mStagedAttenuatorCount;
+
+        if (s <= 0.f) { return; }
+        if (!hasAttenuators || !fresnel.startTerm(frame.mWeight * s)) {
+            fresnel.addConstant(frame.mWeight * s);
+            return;
+        }
+        addBranchAttenuators(frame, mActiveAttenuators,
+                             frame.mActiveAttenuatorCount, mActiveAttenuatorCount);
+        addBranchAttenuators(frame, mStagedAttenuators,
+                             frame.mStagedAttenuatorCount, mStagedAttenuatorCount);
+    }
+
     Bsdf&                  mBsdf;
     shading::TLState*      mTls;
     const State&           mState;
@@ -2264,6 +2520,12 @@ private:
     bool mInAdjacentBlock;
 
     const scene_rdl2::rdl2::Shader* const mObjPtr;
+
+    BranchFrame* mBranchFrames;
+    int mBranchDepth;
+    int mBranchOverflow;
+    scene_rdl2::math::Color mBranchWeight;
+    bool mBranchHidden;
 };
 
 BsdfBuilder::BsdfBuilder(Bsdf& bsdf,
@@ -2288,8 +2550,15 @@ BsdfBuilder::add##Type(                                                     \
         const scene_rdl2::rdl2::LightSet* lightSet)                         \
 {                                                                           \
     if (!mImpl->testForVisibility(weight, combineBehavior)) { return; }     \
-    if (mImpl->testLobeLimitExceeded()) { return; }                              \
-    mImpl->addComponent(component, weight, combineBehavior, label, lightSet); \
+    if (mImpl->inHiddenBranch()) { return; }                                \
+    if (mImpl->testLobeLimitExceeded()) { return; }                         \
+    if (mImpl->inBranch()) {                                                \
+        const Impl::AddMark mark = mImpl->markAdd();                        \
+        mImpl->addComponent(component, weight, combineBehavior, label, lightSet); \
+        mImpl->applyBranchWeight(mark);                                     \
+    } else {                                                                \
+        mImpl->addComponent(component, weight, combineBehavior, label, lightSet); \
+    }                                                                       \
     if (!mImpl->getInAdjacentBlock()) {                                     \
         mImpl->accumulateAttenuation();                                     \
     }                                                                       \
@@ -2306,7 +2575,15 @@ BsdfBuilder::add##Type(                                                     \
               const scene_rdl2::rdl2::LightSet* lightSet)                   \
 {                                                                           \
     if (!mImpl->testForVisibility(weight, combineBehavior)) { return; }     \
-    mImpl->addComponent(component, weight, combineBehavior, label1, label2, lightSet); \
+    if (mImpl->inHiddenBranch()) { return; }                                \
+    if (mImpl->testLobeLimitExceeded()) { return; }                         \
+    if (mImpl->inBranch()) {                                                \
+        const Impl::AddMark mark = mImpl->markAdd();                        \
+        mImpl->addComponent(component, weight, combineBehavior, label1, label2, lightSet); \
+        mImpl->applyBranchWeight(mark);                                     \
+    } else {                                                                \
+        mImpl->addComponent(component, weight, combineBehavior, label1, label2, lightSet); \
+    }                                                                       \
     if (!mImpl->getInAdjacentBlock()) {                                     \
         mImpl->accumulateAttenuation();                                     \
     }                                                                       \
@@ -2357,6 +2634,24 @@ BsdfBuilder::endAdjacentComponents()
 {
     mImpl->accumulateAttenuation();
     mImpl->setInAdjacentBlock(false);
+}
+
+bool
+BsdfBuilder::startBranch(const scene_rdl2::math::Color& weight)
+{
+    return mImpl->startBranch(weight);
+}
+
+bool
+BsdfBuilder::nextBranch(const scene_rdl2::math::Color& weight)
+{
+    return mImpl->nextBranch(weight);
+}
+
+void
+BsdfBuilder::endBranches()
+{
+    mImpl->endBranches();
 }
 
 void

@@ -51,6 +51,7 @@ target_sources(${target}
     PRIVATE
         main.cc
         TestBase.cc
+        TestBsdfBuilderBranches.cc
         TestDisplace.cc
         TestEvalAttribute.cc
         TestPrimitiveAttribute.cc

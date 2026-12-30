@@ -307,6 +307,20 @@ public:
     void startAdjacentComponents();
     void endAdjacentComponents();
 
+    // Weighted branches let a material combine complete lobe stacks, as a
+    // mix or an add of two child materials does. startBranch() opens a group
+    // and its first branch, nextBranch() moves to a sibling and endBranches()
+    // closes the group. Every branch starts from the layering state the group
+    // started from, and its weight scales each lobe, subsurface and emission
+    // it contributes. Lobes placed under the group are attenuated by
+    //     1 - sum_i weight_i * (1 - transmittance_i)
+    // which for weights summing to 1 is the weighted average of the branches.
+    // Groups nest. The calls return false when the branch can contribute
+    // nothing, so the caller can skip shading it.
+    bool startBranch(const scene_rdl2::math::Color& weight);
+    bool nextBranch(const scene_rdl2::math::Color& weight);
+    void endBranches();
+
     // Specifies a radiance value to be emitted from the surface.
     // This effectively turns the object into a light source.
     void addEmission(const scene_rdl2::math::Color& emission);
