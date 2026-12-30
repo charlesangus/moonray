@@ -1,0 +1,28 @@
+{
+    "name": "ND_mix_surfaceshader",
+    "type": "Material",
+    "attributes": {
+        "attrFg": {
+            "name": "fg",
+            "label": "fg",
+            "type": "SceneObject*",
+            "interface": "INTERFACE_MATERIAL",
+            "comment": "Surface shader weighted by mix. Unconnected is an opaque surface with no lobes."
+        },
+        "attrBg": {
+            "name": "bg",
+            "label": "bg",
+            "type": "SceneObject*",
+            "interface": "INTERFACE_MATERIAL",
+            "comment": "Surface shader weighted by 1 - mix. Unconnected is an opaque surface with no lobes."
+        },
+        "attrMix": {
+            "name": "mix",
+            "label": "mix",
+            "type": "Float",
+            "default": "0.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Mixing weight, clamped to [0, 1]. Presence and emission mix with the lobes."
+        }
+    }
+}

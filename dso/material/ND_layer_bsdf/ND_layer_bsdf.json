@@ -1,0 +1,20 @@
+{
+    "name": "ND_layer_bsdf",
+    "type": "Material",
+    "attributes": {
+        "attrTop": {
+            "name": "top",
+            "label": "top",
+            "type": "SceneObject*",
+            "interface": "INTERFACE_MATERIAL",
+            "comment": "BSDF layered over base. Unconnected adds no lobes."
+        },
+        "attrBase": {
+            "name": "base",
+            "label": "base",
+            "type": "SceneObject*",
+            "interface": "INTERFACE_MATERIAL",
+            "comment": "BSDF under top, attenuated by what top transmits. Unconnected adds no lobes."
+        }
+    }
+}

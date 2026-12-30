@@ -1,0 +1,20 @@
+{
+    "name": "ND_add_bsdf",
+    "type": "Material",
+    "attributes": {
+        "attrIn1": {
+            "name": "in1",
+            "label": "in1",
+            "type": "SceneObject*",
+            "interface": "INTERFACE_MATERIAL",
+            "comment": "First BSDF. Unconnected adds no lobes."
+        },
+        "attrIn2": {
+            "name": "in2",
+            "label": "in2",
+            "type": "SceneObject*",
+            "interface": "INTERFACE_MATERIAL",
+            "comment": "Second BSDF. Unconnected adds no lobes."
+        }
+    }
+}

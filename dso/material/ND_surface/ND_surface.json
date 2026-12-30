@@ -1,0 +1,36 @@
+{
+    "name": "ND_surface",
+    "type": "Material",
+    "attributes": {
+        "attrBsdf": {
+            "name": "bsdf",
+            "label": "bsdf",
+            "type": "SceneObject*",
+            "interface": "INTERFACE_MATERIAL",
+            "comment": "Distribution function for surface scattering. Unconnected adds no lobes."
+        },
+        "attrEdf": {
+            "name": "edf",
+            "label": "edf",
+            "type": "Rgb",
+            "default": "Rgb(0.0f, 0.0f, 0.0f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Emitted radiance, standing in for an EDF."
+        },
+        "attrOpacity": {
+            "name": "opacity",
+            "label": "opacity",
+            "type": "Float",
+            "default": "1.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Surface cutout opacity, used as presence."
+        },
+        "attrThinWalled": {
+            "name": "thin_walled",
+            "label": "thin_walled",
+            "type": "Bool",
+            "default": "false",
+            "comment": "Treat the surface as a thin wall with no interior."
+        }
+    }
+}

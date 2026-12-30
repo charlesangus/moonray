@@ -1,0 +1,18 @@
+{
+    "name": "TestLobeMaterial",
+    "type": "Material",
+    "attributes": {
+        "attrWeight": {
+            "name": "weight",
+            "type": "Float",
+            "default": "1.0f",
+            "flags": "FLAGS_BINDABLE"
+        },
+        "attrMirror": {
+            "name": "mirror",
+            "type": "Bool",
+            "default": "false",
+            "comment": "Add a dielectric mirror instead of a half-albedo Lambertian."
+        }
+    }
+}

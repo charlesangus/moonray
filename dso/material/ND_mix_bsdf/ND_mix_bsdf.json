@@ -1,0 +1,28 @@
+{
+    "name": "ND_mix_bsdf",
+    "type": "Material",
+    "attributes": {
+        "attrFg": {
+            "name": "fg",
+            "label": "fg",
+            "type": "SceneObject*",
+            "interface": "INTERFACE_MATERIAL",
+            "comment": "BSDF weighted by mix. Unconnected adds no lobes."
+        },
+        "attrBg": {
+            "name": "bg",
+            "label": "bg",
+            "type": "SceneObject*",
+            "interface": "INTERFACE_MATERIAL",
+            "comment": "BSDF weighted by 1 - mix. Unconnected adds no lobes."
+        },
+        "attrMix": {
+            "name": "mix",
+            "label": "mix",
+            "type": "Float",
+            "default": "0.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Mixing weight, clamped to [0, 1]."
+        }
+    }
+}

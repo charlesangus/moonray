@@ -1,0 +1,21 @@
+{
+    "name": "ND_multiply_bsdfF",
+    "type": "Material",
+    "attributes": {
+        "attrIn1": {
+            "name": "in1",
+            "label": "in1",
+            "type": "SceneObject*",
+            "interface": "INTERFACE_MATERIAL",
+            "comment": "The BSDF to scale. Unconnected adds no lobes."
+        },
+        "attrIn2": {
+            "name": "in2",
+            "label": "in2",
+            "type": "Float",
+            "default": "1.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Scaling weight, clamped to [0, 1]."
+        }
+    }
+}

@@ -14,6 +14,7 @@ add_library(${objLib} OBJECT)
 target_sources(${objLib}
     PRIVATE
         TestBsdfBuilderBranchesv.ispc
+        TestClosureCombinersv.ispc
         TestPrimitiveAttribute.ispc
 )
 
@@ -54,6 +55,7 @@ target_sources(${target}
         TestBase.cc
         TestBsdfBuilderBranches.cc
         TestBsdfBuilderBranchesv.cc
+        TestClosureCombiners.cc
         TestDisplace.cc
         TestEvalAttribute.cc
         TestPrimitiveAttribute.cc
@@ -115,9 +117,30 @@ make_test_dso(TestMap dso/map/TestMap)
 make_test_dso(TestNoise dso/map/TestNoise)
 make_test_dso(TestMaterial dso/material/TestMaterial)
 
+# Its scalar shade function adds lobes, which needs the shading library.
+moonray_ispc_dso(TestLobeMaterial
+    SKIP_INSTALL TEST_DSO
+    SOURCE_DIR dso/material/TestLobeMaterial
+    DEPENDENCIES
+        Moonray::rendering_shading
+        Moonray::shading_ispc
+        SceneRdl2::scene_rdl2
+        SceneRdl2::render_util)
+if(CMAKE_XCODE_BUILD_SYSTEM)
+    add_dependencies(TestLobeMaterial_objlib_ispc_dep ${objLib})
+endif()
+
 # ---------------------------------------------------
 # This test needs to load certain other DSOs at runtime
 set(dsoTargets
+        ND_add_bsdf
+        ND_layer_bsdf
+        ND_mix_bsdf
+        ND_mix_surfaceshader
+        ND_multiply_bsdfC
+        ND_multiply_bsdfF
+        ND_surface
+        TestLobeMaterial
         UsdPreviewSurface
 )
 
