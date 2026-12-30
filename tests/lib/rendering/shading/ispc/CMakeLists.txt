@@ -15,6 +15,7 @@ target_sources(${objLib}
     PRIVATE
         TestBsdfBuilderBranchesv.ispc
         TestClosureCombinersv.ispc
+        TestClosureLeavesv.ispc
         TestPrimitiveAttribute.ispc
 )
 
@@ -56,6 +57,7 @@ target_sources(${target}
         TestBsdfBuilderBranches.cc
         TestBsdfBuilderBranchesv.cc
         TestClosureCombiners.cc
+        TestClosureLeaves.cc
         TestDisplace.cc
         TestEvalAttribute.cc
         TestPrimitiveAttribute.cc
@@ -134,12 +136,16 @@ endif()
 # This test needs to load certain other DSOs at runtime
 set(dsoTargets
         ND_add_bsdf
+        ND_burley_diffuse_bsdf
         ND_layer_bsdf
         ND_mix_bsdf
         ND_mix_surfaceshader
         ND_multiply_bsdfC
         ND_multiply_bsdfF
+        ND_oren_nayar_diffuse_bsdf
+        ND_sheen_bsdf
         ND_surface
+        ND_translucent_bsdf
         TestLobeMaterial
         UsdPreviewSurface
 )

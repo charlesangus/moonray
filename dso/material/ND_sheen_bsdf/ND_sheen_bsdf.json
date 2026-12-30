@@ -1,0 +1,48 @@
+{
+    "name": "ND_sheen_bsdf",
+    "type": "Material",
+    "attributes": {
+        "attrWeight": {
+            "name": "weight",
+            "label": "weight",
+            "type": "Float",
+            "default": "1.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Weight of the lobe, clamped to [0, 1]."
+        },
+        "attrColor": {
+            "name": "color",
+            "label": "color",
+            "type": "Rgb",
+            "default": "Rgb(1.0f, 1.0f, 1.0f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Sheen color."
+        },
+        "attrRoughness": {
+            "name": "roughness",
+            "label": "roughness",
+            "type": "Float",
+            "default": "0.3f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Fiber roughness; the distribution follows sin(theta_h) to the power 1 / roughness. MoonRay clamps it to [0.05, 1]."
+        },
+        "attrNormal": {
+            "name": "normal",
+            "label": "normal",
+            "type": "SceneObject*",
+            "flags": "FLAGS_NONE",
+            "interface": "INTERFACE_NORMALMAP",
+            "comment": "Shading normal in render space. Unconnected uses the surface shading normal."
+        },
+        "attrMode": {
+            "name": "mode",
+            "label": "mode",
+            "type": "String",
+            "default": "\"conty_kulla\"",
+            "comment": "Ignored: both conty_kulla and zeltner render as MoonRay's velvet lobe."
+        }
+    },
+    "labels": {
+        "aovFuzz": "fuzz"
+    }
+}

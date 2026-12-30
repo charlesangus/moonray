@@ -1,0 +1,33 @@
+{
+    "name": "ND_translucent_bsdf",
+    "type": "Material",
+    "attributes": {
+        "attrWeight": {
+            "name": "weight",
+            "label": "weight",
+            "type": "Float",
+            "default": "1.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Weight of the lobe, clamped to [0, 1]."
+        },
+        "attrColor": {
+            "name": "color",
+            "label": "color",
+            "type": "Rgb",
+            "default": "Rgb(1.0f, 1.0f, 1.0f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Diffuse transmittance."
+        },
+        "attrNormal": {
+            "name": "normal",
+            "label": "normal",
+            "type": "SceneObject*",
+            "flags": "FLAGS_NONE",
+            "interface": "INTERFACE_NORMALMAP",
+            "comment": "Shading normal in render space. Unconnected uses the surface shading normal."
+        }
+    },
+    "labels": {
+        "aovDiffuseTransmission": "diffuse transmission"
+    }
+}

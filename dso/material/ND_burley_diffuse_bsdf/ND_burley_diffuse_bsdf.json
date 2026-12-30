@@ -1,0 +1,41 @@
+{
+    "name": "ND_burley_diffuse_bsdf",
+    "type": "Material",
+    "attributes": {
+        "attrWeight": {
+            "name": "weight",
+            "label": "weight",
+            "type": "Float",
+            "default": "1.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Weight of the lobe, clamped to [0, 1]."
+        },
+        "attrColor": {
+            "name": "color",
+            "label": "color",
+            "type": "Rgb",
+            "default": "Rgb(0.18f, 0.18f, 0.18f)",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Diffuse reflectance."
+        },
+        "attrRoughness": {
+            "name": "roughness",
+            "label": "roughness",
+            "type": "Float",
+            "default": "0.0f",
+            "flags": "FLAGS_BINDABLE",
+            "comment": "Surface roughness, applied as Oren-Nayar sigma in radians: MoonRay has no Burley lobe, so its retro-reflection is lost."
+        },
+        "attrNormal": {
+            "name": "normal",
+            "label": "normal",
+            "type": "SceneObject*",
+            "flags": "FLAGS_NONE",
+            "interface": "INTERFACE_NORMALMAP",
+            "comment": "Shading normal in render space. Unconnected uses the surface shading normal."
+        }
+    },
+    "labels": {
+        "aovDiffuse": "diffuse"
+    }
+}
