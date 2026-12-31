@@ -1070,6 +1070,35 @@ averageFresnelReflectance(const scene_rdl2::math::Color& reflectivity,
     return favg;
 }
 
+// Hemispherical average 2 * integral(F(mu) mu dmu) of ConductorFresnel::eval,
+// by 8-point Gauss-Legendre quadrature. Gulbrandsen's reflectivity/edge-tint
+// model cannot represent every (eta, k), so the fit above is no substitute.
+finline scene_rdl2::math::Color
+averageConductorFresnelReflectance(const scene_rdl2::math::Color& eta,
+                                   const scene_rdl2::math::Color& k)
+{
+    static const float sNodes[4] = { 0.1834346425f, 0.5255324099f, 0.7966664774f, 0.9602898565f };
+    static const float sWeights[4] = { 0.3626837834f, 0.3137066459f, 0.2223810345f, 0.1012285363f };
+    const scene_rdl2::math::Color factor = eta * eta + k * k;
+    scene_rdl2::math::Color favg = scene_rdl2::math::sBlack;
+    for (int i = 0; i < 8; ++i) {
+        const float x = (i < 4) ? -sNodes[i] : sNodes[i - 4];
+        const float w = sWeights[i & 3];
+        const float mu = 0.5f * (x + 1.0f);
+        const float muSqrd = mu * mu;
+        const scene_rdl2::math::Color tmp = factor * muSqrd;
+        const scene_rdl2::math::Color etaMu = eta * mu;
+        const scene_rdl2::math::Color parallel =
+                (tmp - 2.0f * etaMu + scene_rdl2::math::sWhite) /
+                (tmp + 2.0f * etaMu + scene_rdl2::math::sWhite);
+        const scene_rdl2::math::Color perp =
+                (factor - 2.0f * etaMu + scene_rdl2::math::Color(muSqrd)) /
+                (factor + 2.0f * etaMu + scene_rdl2::math::Color(muSqrd));
+        favg = favg + (0.5f * w * mu) * (parallel + perp);
+    }
+    return favg;
+}
+
 // Average Dielectric Fresnel Reflectance
 // Ref:"Revisiting Physically Based Shading", Kulla'17
 finline void

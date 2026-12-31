@@ -67,6 +67,8 @@ shade(const uniform Material *      uniform  me,
     const uniform MicrofacetDistribution dist = MICROFACET_DISTRIBUTION_GGX;
     const uniform MicrofacetGeometric geom = MICROFACET_GEOMETRIC_SMITH;
     const uniform int scatterMode = data->mScatterMode;
+    // MoonRay's reflection lobes take no colour, so tint reaches only the
+    // transmitted light and the reflection stays untinted.
 
     if (alphaU == alphaV) {
         if (scatterMode == SCATTER_T) {

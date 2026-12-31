@@ -226,10 +226,7 @@ MicrofacetAnisotropicBRDF_init(
     me.mMicrofacetDistribution  = microfacetDistribution;
     me.mMicrofacetGeometric     = microfacetGeometric;
     me.mIridescence             = iridescence;
-    // TODO: what's the average reflectance here?
-    // This code path is currently not used in our materials,
-    // but when it is, we'll need a solution for this value.
-    me.mFavg = sWhite;
+    me.mFavg = averageConductorFresnelReflectance(eta, k);
 }
 
 // artist-friendly conductor initializer
@@ -312,7 +309,7 @@ MicrofacetIsotropicBRDF_init(
     me.mMicrofacetDistribution  = microfacetDistribution;
     me.mMicrofacetGeometric     = microfacetGeometric;
     me.mIridescence             = iridescence;
-    me.mFavg                    = sWhite;
+    me.mFavg                    = averageConductorFresnelReflectance(eta, k);
 }
 
 // artist-friendly conductor initializer

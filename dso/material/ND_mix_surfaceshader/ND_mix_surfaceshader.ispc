@@ -28,6 +28,8 @@ ND_mix_surfaceshader_get(const uniform Material * uniform material)
     return MATERIAL_GET_ISPC_CPTR(ND_mix_surfaceshader, material);
 }
 
+// MaterialX's unconnected surfaceshader is black and opaque, so a missing
+// side keeps its share of the mix and full presence but adds no lobes.
 static varying float
 childPresence(const uniform Material * uniform me,
               const uniform Material * uniform child,

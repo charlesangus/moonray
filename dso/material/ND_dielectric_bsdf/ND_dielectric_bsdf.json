@@ -16,7 +16,7 @@
             "type": "Rgb",
             "default": "Rgb(1.0f, 1.0f, 1.0f)",
             "flags": "FLAGS_BINDABLE",
-            "comment": "Transmission tint. Ignored when scatter_mode is R."
+            "comment": "Transmission tint. Reflection is never tinted, in R or RT mode."
         },
         "attrIor": {
             "name": "ior",

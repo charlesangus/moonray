@@ -2408,6 +2408,8 @@ public:
     }
 
     void setThinGeo() { mIsThinGeo = true; }
+    void setThinGeo(bool isThin) { mIsThinGeo = isThin; }
+    bool isThinGeo() const { return mIsThinGeo; }
 
     void setPreventLightCulling(bool isPrevented) { mPreventLightCulling = isPrevented; }
 
@@ -2472,6 +2474,19 @@ private:
         return !mBranchHidden;
     }
 
+    // A term with no OneMinus* Fresnel in it would still use one of the
+    // BranchMixFresnel's terms and force a BranchMixAttenuator at the end.
+    static finline bool
+    anyOneMinusFresnel(const LobeAttenuator* const* attenuators,
+                       size_t first,
+                       size_t last)
+    {
+        for (size_t i = first; i < last; ++i) {
+            if (attenuators[i]->getOneMinusFresnel()) { return true; }
+        }
+        return false;
+    }
+
     finline void
     addBranchAttenuators(BranchFrame& frame,
                          const LobeAttenuator* const* attenuators,
@@ -2505,8 +2520,10 @@ private:
         fresnel.addConstant(scene_rdl2::math::sBlack - frame.mWeight);
 
         const bool hasAttenuators =
-            mActiveAttenuatorCount > frame.mActiveAttenuatorCount ||
-            mStagedAttenuatorCount > frame.mStagedAttenuatorCount;
+            anyOneMinusFresnel(mActiveAttenuators,
+                               frame.mActiveAttenuatorCount, mActiveAttenuatorCount) ||
+            anyOneMinusFresnel(mStagedAttenuators,
+                               frame.mStagedAttenuatorCount, mStagedAttenuatorCount);
 
         if (s <= 0.f) { return; }
         if (!hasAttenuators || !fresnel.startTerm(frame.mWeight * s)) {
@@ -2690,6 +2707,18 @@ void
 BsdfBuilder::setThinGeo()
 {
     mImpl->setThinGeo();
+}
+
+void
+BsdfBuilder::setThinGeo(bool isThin)
+{
+    mImpl->setThinGeo(isThin);
+}
+
+bool
+BsdfBuilder::isThinGeo() const
+{
+    return mImpl->isThinGeo();
 }
 
 void

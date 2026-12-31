@@ -333,6 +333,11 @@ public:
     // Set Thin Geometry
     void setThinGeo();
 
+    // The flag is read as each lobe is added, so a material can scope it to
+    // its own lobes when it shares the hit with a solid surface.
+    void setThinGeo(bool isThin);
+    bool isThinGeo() const;
+
     // Signal to the integrator that no light culling should be performed on
     // any of the diffuse lobes.  This allows a material to use completely arbitrary
     // shading normals that may diverge significantly from the geometric normal.

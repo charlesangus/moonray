@@ -1342,6 +1342,35 @@ averageFresnelReflectance(const varying Color& reflectivity,
     return favg;
 }
 
+// Hemispherical average 2 * integral(F(mu) mu dmu) of ConductorFresnel_eval,
+// by 8-point Gauss-Legendre quadrature. Gulbrandsen's reflectivity/edge-tint
+// model cannot represent every (eta, k), so the fit above is no substitute.
+inline varying Color
+averageConductorFresnelReflectance(const varying Color& eta,
+                                   const varying Color& k)
+{
+    const uniform float nodes[4] = { 0.1834346425f, 0.5255324099f, 0.7966664774f, 0.9602898565f };
+    const uniform float weights[4] = { 0.3626837834f, 0.3137066459f, 0.2223810345f, 0.1012285363f };
+    const varying Color factor = eta * eta + k * k;
+    varying Color favg = sBlack;
+    for (uniform int i = 0; i < 8; ++i) {
+        const uniform float x = (i < 4) ? -nodes[i] : nodes[i - 4];
+        const uniform float w = weights[i & 3];
+        const uniform float mu = 0.5f * (x + 1.0f);
+        const uniform float muSqrd = mu * mu;
+        const varying Color tmp = factor * muSqrd;
+        const varying Color etaMu = eta * mu;
+        const varying Color parallel =
+            asAColor(asAVec3f(tmp - (2.0f * etaMu) + Color_ctor(1.0f)) /
+                     asAVec3f(tmp + (2.0f * etaMu) + Color_ctor(1.0f)));
+        const varying Color perp =
+            asAColor(asAVec3f(factor - (2.0f * etaMu) + Color_ctor(muSqrd)) /
+                     asAVec3f(factor + (2.0f * etaMu) + Color_ctor(muSqrd)));
+        favg = favg + (0.5f * w * mu) * (parallel + perp);
+    }
+    return favg;
+}
+
 // Average Dielectric Fresnel Reflectance
 // Ref:"Revisiting Physically Based Shading", Kulla'17
 inline void

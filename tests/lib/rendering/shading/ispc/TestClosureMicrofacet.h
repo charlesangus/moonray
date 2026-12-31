@@ -21,6 +21,7 @@ public:
     void testIsotropicAndAnisotropic();
     void testRoughnessIsSqrtAlpha();
     void testConductorFresnel();
+    void testConductorAverageFresnel();
     void testDielectricOverBase();
     void testSchlickOverBase();
     void testZeroWeight();
@@ -35,6 +36,7 @@ public:
     CPPUNIT_TEST(testIsotropicAndAnisotropic);
     CPPUNIT_TEST(testRoughnessIsSqrtAlpha);
     CPPUNIT_TEST(testConductorFresnel);
+    CPPUNIT_TEST(testConductorAverageFresnel);
     CPPUNIT_TEST(testDielectricOverBase);
     CPPUNIT_TEST(testSchlickOverBase);
     CPPUNIT_TEST(testZeroWeight);

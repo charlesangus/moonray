@@ -41,6 +41,30 @@ MicrofacetAnisotropicBRDF::MicrofacetAnisotropicBRDF(
 }
 
 MicrofacetAnisotropicBRDF::MicrofacetAnisotropicBRDF(
+        const scene_rdl2::math::Color& eta,
+        const scene_rdl2::math::Color& k,
+        const scene_rdl2::math::Vec3f& N,
+        float roughnessU,
+        float roughnessV,
+        const scene_rdl2::math::Vec3f& shadingTangent,
+        ispc::MicrofacetDistribution microfacetDistribution,
+        ispc::MicrofacetGeometric microfacetGeometric,
+        const Iridescence* const iridescence) :
+    BsdfComponent(iridescence),
+    mN(N),
+    mEta(eta),
+    mK(k),
+    mRoughnessU(roughnessU),
+    mRoughnessV(roughnessV),
+    mShadingTangent(shadingTangent),
+    mMicrofacetDistribution(microfacetDistribution),
+    mMicrofacetGeometric(microfacetGeometric),
+    mIsConductor(true),
+    mFavg(shading::averageConductorFresnelReflectance(eta, k))
+{
+}
+
+MicrofacetAnisotropicBRDF::MicrofacetAnisotropicBRDF(
         const scene_rdl2::math::Vec3f& N,
         const scene_rdl2::math::Color& reflectivity,
         const scene_rdl2::math::Color& edgeTint,
@@ -89,6 +113,26 @@ MicrofacetIsotropicBRDF::MicrofacetIsotropicBRDF(
     // Ref:"Revisiting Physically Based Shading", Kulla'17
     float favg = shading::averageFresnelReflectance(eta);
     mFavg = scene_rdl2::math::sWhite * favg;
+}
+
+MicrofacetIsotropicBRDF::MicrofacetIsotropicBRDF(
+        const scene_rdl2::math::Color& eta,
+        const scene_rdl2::math::Color& k,
+        const scene_rdl2::math::Vec3f& N,
+        float roughness,
+        ispc::MicrofacetDistribution microfacetDistribution,
+        ispc::MicrofacetGeometric microfacetGeometric,
+        const Iridescence* const iridescence) :
+    BsdfComponent(iridescence),
+    mN(N),
+    mEta(eta),
+    mK(k),
+    mRoughness(roughness),
+    mMicrofacetDistribution(microfacetDistribution),
+    mMicrofacetGeometric(microfacetGeometric),
+    mIsConductor(true),
+    mFavg(shading::averageConductorFresnelReflectance(eta, k))
+{
 }
 
 MicrofacetIsotropicBRDF::MicrofacetIsotropicBRDF(

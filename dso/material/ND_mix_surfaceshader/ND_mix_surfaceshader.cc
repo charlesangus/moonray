@@ -58,6 +58,8 @@ materialPtr(const scene_rdl2::rdl2::SceneObject* object)
     return object ? reinterpret_cast<intptr_t>(object->asA<scene_rdl2::rdl2::Material>()) : 0;
 }
 
+// MaterialX's unconnected surfaceshader is black and opaque, so a missing
+// side keeps its share of the mix and full presence but adds no lobes.
 float
 childPresence(const scene_rdl2::rdl2::Material* parent,
               const scene_rdl2::rdl2::Material* child,

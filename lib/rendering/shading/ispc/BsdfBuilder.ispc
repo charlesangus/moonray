@@ -3119,6 +3119,23 @@ BsdfBuilder_setThinGeo(varying BsdfBuilder& builder)
 }
 
 void
+BsdfBuilder_setThinGeoEnabled(varying BsdfBuilder& builder,
+                              uniform bool isThin)
+{
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+
+    me.mIsThinGeo = isThin;
+}
+
+uniform bool
+BsdfBuilder_isThinGeo(varying BsdfBuilder& builder)
+{
+    const varying BsdfBuilderImpl& me = *builder.mImpl;
+
+    return me.mIsThinGeo;
+}
+
+void
 BsdfBuilder_setPreventLightCulling(varying BsdfBuilder& builder,
                                    uniform bool isPrevented)
 {

@@ -28,27 +28,23 @@ shade(const uniform Material *      uniform  me,
     const uniform ND_surface * uniform data = ND_surface_get(me);
     const uniform Material * uniform bsdf = (const uniform Material * uniform) data->mBsdf;
 
-    if (getAttrThinWalled(me)) {
-        BsdfBuilder_setThinGeo(bsdfBuilder);
+    // No branch here: a parent mix already opens one, and a branch at the
+    // root would make a second subsurface leaf fall back to Lambertian.
+    if (bsdf != NULL) {
+        // Restored afterwards so a solid surface mixed with this one keeps
+        // its own transmission.
+        const uniform bool wasThin = BsdfBuilder_isThinGeo(bsdfBuilder);
+        if (getAttrThinWalled(me)) {
+            BsdfBuilder_setThinGeoEnabled(bsdfBuilder, true);
+        }
+        shadeMaterial(bsdf, tls, 1, &state, &bsdfBuilder);
+        BsdfBuilder_setThinGeoEnabled(bsdfBuilder, wasThin);
     }
 
     const varying Color edf = evalAttrEdf(me, tls, state);
-    const varying bool emits = !isBlack(edf);
-    if (bsdf == NULL && !any(emits)) {
-        return;
+    if (!isBlack(edf)) {
+        BsdfBuilder_addEmission(bsdfBuilder, edf);
     }
-
-    const varying Color one = Color_ctor(1.f);
-    const varying bool open = BsdfBuilder_startBranch(bsdfBuilder, one);
-    if (open) {
-        if (bsdf != NULL) {
-            shadeMaterial(bsdf, tls, 1, &state, &bsdfBuilder);
-        }
-        if (emits) {
-            BsdfBuilder_addEmission(bsdfBuilder, edf);
-        }
-    }
-    BsdfBuilder_endBranches(bsdfBuilder);
 }
 
 DEFINE_MATERIAL_SHADER(ND_surface, shade)

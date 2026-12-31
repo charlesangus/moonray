@@ -8,6 +8,7 @@
 
 #include <moonray/rendering/mcrt_common/ThreadLocalState.h>
 #include <moonray/rendering/shading/BsdfBuilder.h>
+#include <moonray/rendering/shading/BsdfComponent.h>
 #include <moonray/rendering/shading/Intersection.h>
 #include <moonray/rendering/shading/ShadingTLState.h>
 #include <moonray/rendering/shading/State.h>
@@ -650,6 +651,44 @@ TestClosureMicrofacet::testConductorFresnel()
                                          lobes[0].mFresnel, sTolerance);
         }
     }
+}
+
+void
+TestClosureMicrofacet::testConductorAverageFresnel()
+{
+    const std::vector<std::pair<Color, Color>> iors = {
+        {Color(0.183f, 0.421f, 1.373f), Color(3.424f, 2.346f, 1.770f)},
+        {Color(1.5f, 1.f, 0.05f), Color(0.f, 0.5f, 20.f)},
+        {Color(0.f), Color(0.f)}};
+    for (const auto& ior : iors) {
+        const ConductorFresnel fresnel(ior.first, ior.second);
+        const int steps = 4096;
+        Color expected(0.f);
+        for (int i = 0; i < steps; ++i) {
+            const float mu = (i + 0.5f) / steps;
+            expected = expected + fresnel.eval(mu) * (2.f * mu / steps);
+        }
+        const Color favg = averageConductorFresnelReflectance(ior.first, ior.second);
+        assertColor(expected, favg, sAlbedoTolerance);
+
+        const MicrofacetIsotropicBRDF isotropic(ior.first, ior.second, sZ, 0.5f,
+                                                ispc::MICROFACET_DISTRIBUTION_GGX,
+                                                ispc::MICROFACET_GEOMETRIC_SMITH);
+        assertColor(favg, isotropic.getFavg());
+        const MicrofacetAnisotropicBRDF anisotropic(ior.first, ior.second, sZ, 0.5f, 0.7f,
+                                                    Vec3f(1.f, 0.f, 0.f),
+                                                    ispc::MICROFACET_DISTRIBUTION_GGX,
+                                                    ispc::MICROFACET_GEOMETRIC_SMITH);
+        assertColor(favg, anisotropic.getFavg());
+    }
+
+    // Above roughness 0.5 the compensation term is in the lobe's albedo, so
+    // the shade's scalar and vector comparison covers the ISPC Favg too.
+    Scene scene;
+    SceneObject* gold = microfacet(scene, sConductor, 1.f, Vec2f(0.81f, 0.81f));
+    const std::vector<Lobe> lobes = scene.shade(gold);
+    CPPUNIT_ASSERT_EQUAL(1, static_cast<int>(lobes.size()));
+    CPPUNIT_ASSERT(lobes[0].mAlbedo.b < lobes[0].mAlbedo.r);
 }
 
 void

@@ -390,6 +390,12 @@ void BsdfBuilder_setEarlyTermination(varying BsdfBuilder& builder);
 // and refractions .
 void BsdfBuilder_setThinGeo(varying BsdfBuilder& builder);
 
+// The flag is read as each lobe is added, so a material can scope it to
+// its own lobes when it shares the hit with a solid surface.
+void BsdfBuilder_setThinGeoEnabled(varying BsdfBuilder& builder,
+                                   uniform bool isThin);
+uniform bool BsdfBuilder_isThinGeo(varying BsdfBuilder& builder);
+
 // Signal to the integrator that no light culling should be performed on
 // any of the diffuse lobes.  This allows a material to use completely arbitrary
 // shading normals that may diverge significantly from the geometric normal.

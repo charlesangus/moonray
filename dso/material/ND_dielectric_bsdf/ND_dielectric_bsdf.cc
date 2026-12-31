@@ -100,6 +100,8 @@ ND_dielectric_bsdf::shade(const scene_rdl2::rdl2::Material* self,
     const ispc::MicrofacetDistribution dist = ispc::MICROFACET_DISTRIBUTION_GGX;
     const ispc::MicrofacetGeometric geom = ispc::MICROFACET_GEOMETRIC_SMITH;
     const int scatterMode = me->mIspc.mScatterMode;
+    // MoonRay's reflection lobes take no colour, so tint reaches only the
+    // transmitted light and the reflection stays untinted.
 
     if (isotropic) {
         if (scatterMode == SCATTER_T) {

@@ -70,25 +70,23 @@ ND_surface::shade(const scene_rdl2::rdl2::Material* self,
     const ND_surface* me = static_cast<const ND_surface*>(self);
     const scene_rdl2::rdl2::Material* bsdf = me->bsdf();
 
-    if (me->get(attrThinWalled)) {
-        bsdfBuilder.setThinGeo();
+    // No branch here: a parent mix already opens one, and a branch at the
+    // root would make a second subsurface leaf fall back to Lambertian.
+    if (bsdf) {
+        // Restored afterwards so a solid surface mixed with this one keeps
+        // its own transmission.
+        const bool wasThin = bsdfBuilder.isThinGeo();
+        if (me->get(attrThinWalled)) {
+            bsdfBuilder.setThinGeo(true);
+        }
+        moonray::shading::shade(self, bsdf, tls, state, bsdfBuilder);
+        bsdfBuilder.setThinGeo(wasThin);
     }
 
     const Color edf = evalColor(me, attrEdf, tls, state);
-    const bool emits = !isBlack(edf);
-    if (!bsdf && !emits) {
-        return;
+    if (!isBlack(edf)) {
+        bsdfBuilder.addEmission(edf);
     }
-
-    if (bsdfBuilder.startBranch(Color(1.f))) {
-        if (bsdf) {
-            moonray::shading::shade(self, bsdf, tls, state, bsdfBuilder);
-        }
-        if (emits) {
-            bsdfBuilder.addEmission(edf);
-        }
-    }
-    bsdfBuilder.endBranches();
 }
 
 float

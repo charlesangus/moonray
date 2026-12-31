@@ -424,23 +424,7 @@ public:
             const scene_rdl2::math::Vec3f& shadingTangent,
             ispc::MicrofacetDistribution microfacetDistribution,
             ispc::MicrofacetGeometric microfacetGeometric,
-            const Iridescence* const iridescence = nullptr) :
-        BsdfComponent(iridescence),
-        mN(N),
-        mEta(eta),
-        mK(k),
-        mRoughnessU(roughnessU),
-        mRoughnessV(roughnessV),
-        mShadingTangent(shadingTangent),
-        mMicrofacetDistribution(microfacetDistribution),
-        mMicrofacetGeometric(microfacetGeometric),
-        mIsConductor(true),
-        mFavg(scene_rdl2::math::sWhite)
-    {
-        // mFavg is the Averge Fresnel Reflectance.
-        // Ref:"Revisiting Physically Based Shading", Kulla'17
-        // TODO - support for anisotropy
-    }
+            const Iridescence* const iridescence = nullptr);
 
     // artist-friendly conductor ctor
     MicrofacetAnisotropicBRDF(
@@ -518,21 +502,7 @@ public:
             float roughness,
             ispc::MicrofacetDistribution microfacetDistribution,
             ispc::MicrofacetGeometric microfacetGeometric,
-            const Iridescence* const iridescence = nullptr) :
-        BsdfComponent(iridescence),
-        mN(N),
-        mEta(eta),
-        mK(k),
-        mRoughness(roughness),
-        mMicrofacetDistribution(microfacetDistribution),
-        mMicrofacetGeometric(microfacetGeometric),
-        mIsConductor(true),
-        mFavg(scene_rdl2::math::sWhite)
-    {
-        // TODO: what's the average reflectance here (mFavg)?
-        // This code path is currently not used in our materials,
-        // but when it is, we'll need a solution for this value.
-    }
+            const Iridescence* const iridescence = nullptr);
 
     // artist-friendly conductor ctor
     MicrofacetIsotropicBRDF(
