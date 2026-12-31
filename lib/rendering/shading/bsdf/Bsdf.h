@@ -185,6 +185,13 @@ public:
         return mScale * computeFresnel(cosWi);
     }
 
+    /// Scale and Fresnel weight without the angular Fresnel term, for terms
+    /// whose Fresnel colour response is already built in (e.g. the
+    /// energy-compensation lobe, which uses the average Fresnel reflectance)
+    finline scene_rdl2::math::Color computeScaleAndFresnelWeight() const {
+        return (mFresnel) ? (mScale * mFresnel->getWeight()) : mScale;
+    }
+
     finline scene_rdl2::math::Color computeFresnel(float cosWi) const
             {  return (mFresnel) ? (mFresnel->eval(cosWi)) : scene_rdl2::math::sWhite;  }
 

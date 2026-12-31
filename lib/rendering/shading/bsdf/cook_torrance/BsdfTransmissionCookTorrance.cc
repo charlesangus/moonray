@@ -187,7 +187,7 @@ TransmissionCookTorranceBsdfLobe::eval(const BsdfSlice &slice,
             mEtaI, mEtaT,
             mFavg,
             mFavgInv,
-            slice.getIncludeCosineTerm());
+            slice.getIncludeCosineTerm()) * computeScaleAndFresnelWeight();
 
     // Compute pdf of sampling wi by solving for pdf(wi) == po(o) in eq. (41),
     // by substituting fs(i,o,n) in eq. (41) with eq. (21).

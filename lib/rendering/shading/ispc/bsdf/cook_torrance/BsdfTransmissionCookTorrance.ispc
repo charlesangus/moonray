@@ -141,7 +141,8 @@ TransmissionCookTorranceBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
             ct->mEtaI, etaT,
             ct->mFavg.r,
             ct->mFavgInv.r,
-            slice.mIncludeCosineTerm);
+            slice.mIncludeCosineTerm) *
+            BsdfLobe_computeScaleAndFresnelWeight(lobe);
 
     // Compute pdf of sampling wi by solving for pdf(wi) == po(o) in eq. (41),
     // by substituting fs(i,o,n) in eq. (41) with eq. (21).

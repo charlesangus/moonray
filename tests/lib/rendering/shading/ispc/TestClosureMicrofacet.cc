@@ -15,6 +15,7 @@
 #include <moonray/rendering/shading/bsdf/Bsdf.h>
 #include <moonray/rendering/shading/bsdf/BsdfSlice.h>
 #include <moonray/rendering/shading/bsdf/Fresnel.h>
+#include <moonray/rendering/shading/bsdf/cook_torrance/BsdfCookTorrance.h>
 #include <moonray/rendering/shading/ispc/Shadingv.h>
 
 #include <scene_rdl2/common/math/Color.h>
@@ -48,6 +49,8 @@ const Vec3f sZ(0.f, 0.f, 1.f);
 // value by 0.24% at alpha 0.01; off the peak the same error is negligible.
 // Keep in sync with TestClosureMicrofacetv.ispc
 const Vec3f sWi(0.17364818f, 0.f, 0.98480775f);
+// sWi mirrored below the surface, for transmission lobes.
+const Vec3f sWiT(0.17364818f, 0.f, -0.98480775f);
 
 // Keep in sync with TestClosureMicrofacetv.ispc
 const int sResultMax = 4;
@@ -60,7 +63,8 @@ const int sLobeFresnel = 7;
 const int sLobeNormal = 8;
 const int sLobeEval = 11;
 const int sLobeRoughness = 12;
-const int sLobeSize = 14;
+const int sLobeEvalT = 14;
+const int sLobeSize = 15;
 const int sResultSize = sResultLobes + sResultMax * sLobeSize;
 
 const int sDiffuseReflection = BsdfLobe::REFLECTION | BsdfLobe::DIFFUSE;
@@ -77,6 +81,7 @@ struct Lobe
     Vec3f mNormal;
     float mEval;
     Vec2f mRoughness;
+    float mEvalT;
 };
 
 void
@@ -218,7 +223,8 @@ private:
                              fresnel ? fresnel->eval(1.f).r : 1.f,
                              Vec3f(normal[0], normal[1], normal[2]),
                              lobe->eval(slice, sWi).r,
-                             Vec2f(roughness[0], roughness[1])});
+                             Vec2f(roughness[0], roughness[1]),
+                             lobe->eval(slice, sWiT).r});
         }
         return lobes;
     }
@@ -272,6 +278,7 @@ private:
                 assertRelative(s.mEval, l[sLobeEval], sAlbedoTolerance);
                 CPPUNIT_ASSERT_DOUBLES_EQUAL(s.mRoughness.x, l[sLobeRoughness], sTolerance);
                 CPPUNIT_ASSERT_DOUBLES_EQUAL(s.mRoughness.y, l[sLobeRoughness + 1], sTolerance);
+                assertRelative(s.mEvalT, l[sLobeEvalT], sAlbedoTolerance);
             }
         }
     }
@@ -358,6 +365,40 @@ assertRoughness(const Vec2f& expected, const Lobe& lobe)
 {
     CPPUNIT_ASSERT_DOUBLES_EQUAL(expected.x, lobe.mRoughness.x, sTolerance);
     CPPUNIT_ASSERT_DOUBLES_EQUAL(expected.y, lobe.mRoughness.y, sTolerance);
+}
+
+// Halving a lobe's scale or its Fresnel weight halves every term of its
+// value exactly, so the only error allowed is float rounding.
+const float sHalfTolerance = 1e-6f;
+
+void
+assertHalf(float full, float half)
+{
+    CPPUNIT_ASSERT(full > 0.f);
+    assertRelative(0.5f * full, half, sHalfTolerance);
+}
+
+float
+evalLobe(BsdfLobe& lobe, const Vec3f& wi, const Color& scale, Fresnel* fresnel)
+{
+    lobe.setScale(scale);
+    lobe.setFresnel(fresnel);
+    const BsdfSlice slice(sZ, sZ, true, true, ispc::SHADOW_TERMINATOR_FIX_OFF);
+    return lobe.eval(slice, wi).r;
+}
+
+// Checks the lobe's value halves with its scale and with its Fresnel weight,
+// and that the energy-compensation term is part of that value.
+void
+assertReflectionScales(BsdfLobe& lobe, BsdfLobe& uncompensated, Fresnel& fresnel)
+{
+    fresnel.setWeight(1.f);
+    const float full = evalLobe(lobe, sWi, Color(1.f), &fresnel);
+    CPPUNIT_ASSERT(full > evalLobe(uncompensated, sWi, Color(1.f), &fresnel) * (1.f + 1e-3f));
+    assertHalf(full, evalLobe(lobe, sWi, Color(0.5f), &fresnel));
+
+    fresnel.setWeight(0.5f);
+    assertHalf(full, evalLobe(lobe, sWi, Color(1.f), &fresnel));
 }
 
 } // end anonymous namespace
@@ -680,5 +721,114 @@ TestClosureMicrofacet::testZeroWeight()
                 CPPUNIT_ASSERT(lobe.mScale.r <= 1.f + sTolerance);
             }
         }
+    }
+}
+
+void
+TestClosureMicrofacet::testEnergyCompensationScalesLobes()
+{
+    // Reflection lobes only add their compensation term above roughness 0.5,
+    // where its one-sample weight becomes non-zero.
+    const float roughness = 0.8f;
+    const float etaI = 1.f;
+    const float etaT = 1.5f;
+    float favg, favgInv;
+    averageFresnelReflectance(etaT / etaI, favg, favgInv);
+    const Color white(1.f);
+
+    {
+        ConductorFresnel fresnel(Color(0.183f), Color(3.424f));
+        CookTorranceBsdfLobe beckmann(sZ, roughness, white, white);
+        CookTorranceBsdfLobe beckmannPlain(sZ, roughness);
+        assertReflectionScales(beckmann, beckmannPlain, fresnel);
+
+        GGXCookTorranceBsdfLobe ggx(sZ, roughness, white, white);
+        GGXCookTorranceBsdfLobe ggxPlain(sZ, roughness);
+        assertReflectionScales(ggx, ggxPlain, fresnel);
+    }
+
+    {
+        DielectricFresnel fresnel(etaI, etaT);
+        CookTorranceBsdfLobe beckmann(sZ, roughness, white * favg, white * favgInv,
+                                      etaI, etaT, true);
+        CookTorranceBsdfLobe beckmannPlain(sZ, roughness, Color(0.f), Color(0.f),
+                                           etaI, etaT, true);
+        assertReflectionScales(beckmann, beckmannPlain, fresnel);
+
+        GGXCookTorranceBsdfLobe ggx(sZ, roughness, white * favg, white * favgInv,
+                                    etaI, etaT, true);
+        GGXCookTorranceBsdfLobe ggxPlain(sZ, roughness, Color(0.f), Color(0.f),
+                                         etaI, etaT, true);
+        assertReflectionScales(ggx, ggxPlain, fresnel);
+    }
+
+    {
+        DielectricFresnel top(etaI, etaT);
+        OneMinusFresnel fresnel(&top);
+        TransmissionCookTorranceBsdfLobe trans(sZ, roughness, etaI, etaT, white, favg, favgInv);
+        const float full = evalLobe(trans, sWiT, Color(1.f), &fresnel);
+        assertHalf(full, evalLobe(trans, sWiT, Color(0.5f), &fresnel));
+    }
+}
+
+void
+TestClosureMicrofacet::testEnergyCompensationScalesClosures()
+{
+    const Vec2f alpha(0.25f, 0.25f);
+    const auto multiplied = [](Scene& scene, SceneObject* bsdf) {
+        SceneObject* mul = scene.create("ND_multiply_bsdfF");
+        Scene::connect(mul, "in1", bsdf);
+        Scene::set(mul, "in2", 0.5f);
+        return mul;
+    };
+
+    {
+        Scene scene;
+        const std::vector<Lobe> full = scene.shade(microfacet(scene, sConductor, 1.f, alpha));
+        const std::vector<Lobe> weighted = scene.shade(microfacet(scene, sConductor, 0.5f, alpha));
+        const std::vector<Lobe> scaled =
+            scene.shade(multiplied(scene, microfacet(scene, sConductor, 1.f, alpha)));
+        CPPUNIT_ASSERT_EQUAL(1, static_cast<int>(full.size()));
+        CPPUNIT_ASSERT_EQUAL(1, static_cast<int>(weighted.size()));
+        CPPUNIT_ASSERT_EQUAL(1, static_cast<int>(scaled.size()));
+        assertHalf(full[0].mEval, weighted[0].mEval);
+        assertHalf(full[0].mEval, scaled[0].mEval);
+    }
+
+    {
+        Scene scene;
+        const std::vector<Lobe> full =
+            scene.shade(microfacet(scene, sDielectric, 1.f, alpha, "RT"));
+        const std::vector<Lobe> scaled =
+            scene.shade(multiplied(scene, microfacet(scene, sDielectric, 1.f, alpha, "RT")));
+        CPPUNIT_ASSERT_EQUAL(2, static_cast<int>(full.size()));
+        CPPUNIT_ASSERT_EQUAL(2, static_cast<int>(scaled.size()));
+        CPPUNIT_ASSERT_EQUAL(sGlossyReflection, full[0].mType);
+        CPPUNIT_ASSERT_EQUAL(sGlossyTransmission, full[1].mType);
+        assertHalf(full[0].mEval, scaled[0].mEval);
+        assertHalf(full[1].mEvalT, scaled[1].mEvalT);
+    }
+
+    {
+        Scene scene;
+        const std::vector<Lobe> full =
+            scene.shade(microfacet(scene, sDielectric, 1.f, alpha, "R"));
+        const std::vector<Lobe> weighted =
+            scene.shade(microfacet(scene, sDielectric, 0.5f, alpha, "R"));
+        CPPUNIT_ASSERT_EQUAL(1, static_cast<int>(full.size()));
+        CPPUNIT_ASSERT_EQUAL(1, static_cast<int>(weighted.size()));
+        assertHalf(full[0].mEval, weighted[0].mEval);
+    }
+
+    {
+        Scene scene;
+        const std::vector<Lobe> full =
+            scene.shade(microfacet(scene, sDielectric, 1.f, alpha, "T"));
+        const std::vector<Lobe> weighted =
+            scene.shade(microfacet(scene, sDielectric, 0.5f, alpha, "T"));
+        CPPUNIT_ASSERT_EQUAL(1, static_cast<int>(full.size()));
+        CPPUNIT_ASSERT_EQUAL(1, static_cast<int>(weighted.size()));
+        CPPUNIT_ASSERT_EQUAL(sGlossyTransmission, full[0].mType);
+        assertHalf(full[0].mEvalT, weighted[0].mEvalT);
     }
 }

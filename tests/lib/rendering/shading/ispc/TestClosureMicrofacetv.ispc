@@ -21,7 +21,8 @@
 #define MICROFACET_TEST_LOBE_NORMAL       8
 #define MICROFACET_TEST_LOBE_EVAL         11
 #define MICROFACET_TEST_LOBE_ROUGHNESS    12
-#define MICROFACET_TEST_LOBE_SIZE         14
+#define MICROFACET_TEST_LOBE_EVAL_T       14
+#define MICROFACET_TEST_LOBE_SIZE         15
 #define MICROFACET_TEST_RESULT_SIZE       (MICROFACET_TEST_RESULT_LOBES + MICROFACET_TEST_MAX * MICROFACET_TEST_LOBE_SIZE)
 #define MICROFACET_TEST_WI_X              0.17364818f
 #define MICROFACET_TEST_WI_Z              0.98480775f
@@ -62,7 +63,8 @@ storeLobeResult(uniform float * uniform results,
 // Shades the material on every lane and stores, per lane and for each lobe
 // active on that lane in order: its type, scale, albedo, Fresnel at normal
 // incidence, normal, its value for light arriving 10 degrees off the view
-// direction, and its stored roughness (zero for lobes without one).
+// direction, its stored roughness (zero for lobes without one), and its value
+// for that light direction mirrored below the surface.
 export void
 runMicrofacetTest(uniform ShadingTLState * uniform tls,
 #pragma ignore warning(all)
@@ -90,6 +92,7 @@ runMicrofacetTest(uniform ShadingTLState * uniform tls,
         storeResult(results, i, 0.f);
     }
     const varying Vec3f wi = Vec3f_ctor(MICROFACET_TEST_WI_X, 0.f, MICROFACET_TEST_WI_Z);
+    const varying Vec3f wiT = Vec3f_ctor(MICROFACET_TEST_WI_X, 0.f, -MICROFACET_TEST_WI_Z);
     varying int laneLobes = 0;
     for (uniform int i = 0; i < bsdf->mNumLobes; ++i) {
         const varying BsdfLobe * uniform lobe = bsdf->mLobes[i];
@@ -110,6 +113,7 @@ runMicrofacetTest(uniform ShadingTLState * uniform tls,
             }
             varying float pdf;
             const varying Color value = BsdfLobe_eval(lobe, slice, wi, &pdf);
+            const varying Color valueT = BsdfLobe_eval(lobe, slice, wiT, &pdf);
 
             storeLobeResult(results, laneLobes, MICROFACET_TEST_LOBE_TYPE,
                             (float) BsdfLobe_getType(lobe));
@@ -126,6 +130,7 @@ runMicrofacetTest(uniform ShadingTLState * uniform tls,
             storeLobeResult(results, laneLobes, MICROFACET_TEST_LOBE_EVAL, value.r);
             storeLobeResult(results, laneLobes, MICROFACET_TEST_LOBE_ROUGHNESS + 0, roughness[0]);
             storeLobeResult(results, laneLobes, MICROFACET_TEST_LOBE_ROUGHNESS + 1, roughness[1]);
+            storeLobeResult(results, laneLobes, MICROFACET_TEST_LOBE_EVAL_T, valueT.r);
             ++laneLobes;
         }
     }

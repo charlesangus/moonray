@@ -113,7 +113,8 @@ CookTorranceBsdfLobe_evalEnergyCompensation(
                 ct->mFavg,
                 includeCosineTerm);
     }
-    return c;
+    return c * BsdfLobe_computeScaleAndFresnelWeight(
+                   (const varying BsdfLobe * uniform) ct);
 }
 
 static void

@@ -465,6 +465,21 @@ BsdfLobe_computeScaleAndFresnel(const varying BsdfLobe * uniform lobe,
     return result;
 }
 
+/// Scale and Fresnel weight without the angular Fresnel term, for terms
+/// whose Fresnel colour response is already built in (e.g. the
+/// energy-compensation lobe, which uses the average Fresnel reflectance)
+inline varying Color
+BsdfLobe_computeScaleAndFresnelWeight(const varying BsdfLobe * uniform lobe)
+{
+    varying Color result;
+    if (isActive(lobe->mFresnel)) {
+        result = lobe->mScale * lobe->mFresnel->mWeight;
+    } else {
+        result = lobe->mScale;
+    }
+    return result;
+}
+
 
 /// Utility functions to compute the minimum roughness to be used during
 /// roughness clamping

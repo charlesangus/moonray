@@ -309,7 +309,7 @@ CookTorranceBsdfLobe::evalEnergyCompensation(
                 mFavg,
                 includeCosineTerm);
     }
-    return c;
+    return c * computeScaleAndFresnelWeight();
 }
 
 void

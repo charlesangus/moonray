@@ -24,6 +24,8 @@ public:
     void testDielectricOverBase();
     void testSchlickOverBase();
     void testZeroWeight();
+    void testEnergyCompensationScalesLobes();
+    void testEnergyCompensationScalesClosures();
 
     CPPUNIT_TEST_SUITE(TestClosureMicrofacet);
     CPPUNIT_TEST(testAttributes);
@@ -36,6 +38,8 @@ public:
     CPPUNIT_TEST(testDielectricOverBase);
     CPPUNIT_TEST(testSchlickOverBase);
     CPPUNIT_TEST(testZeroWeight);
+    CPPUNIT_TEST(testEnergyCompensationScalesLobes);
+    CPPUNIT_TEST(testEnergyCompensationScalesClosures);
     CPPUNIT_TEST_SUITE_END();
 };
 
